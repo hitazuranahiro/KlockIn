@@ -3,6 +3,7 @@
 
 {% block content %}
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@7.8.0/dist/apexcharts.min.js"></script>
+    {% include "components/chart-availability.html" %}
     {% include "components/legend_prefs.html" %}
     <style>
         :root {
@@ -2869,6 +2870,7 @@
                 // throws away whatever the previous draw left, finished or not.
                 const holder = document.createElement('div');
                 el.replaceChildren(holder);
+                if (!window.klockinCanRenderChart(holder)) return null;
                 const chart = new ApexCharts(holder, options);
                 chartInstances[key] = chart;
                 const drawn = chart.render();

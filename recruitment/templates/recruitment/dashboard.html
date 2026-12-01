@@ -3,6 +3,7 @@
 
 {% block content %}
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@7.8.0/dist/apexcharts.min.js"></script>
+{% include "components/chart-availability.html" %}
     <style>
         :root {
             --rd-indigo: var(--primary-600, #E54F38);
@@ -1224,6 +1225,7 @@
                     chartInstances[key] = null;
                 }
                 el.innerHTML = '';
+                if (!window.klockinCanRenderChart(el)) return null;
                 const chart = new ApexCharts(el, options);
                 chartInstances[key] = chart;
                 chart.render();

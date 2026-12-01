@@ -3,6 +3,7 @@
 
 {% block content %}
 <script src="https://cdn.jsdelivr.net/npm/apexcharts@7.8.0/dist/apexcharts.min.js"></script>
+{% include "components/chart-availability.html" %}
 <style>
     :root { --on-indigo: var(--primary-600, #E54F38); --on-green: #22c55e; --on-amber: #f59e0b; --on-red: #ef4444; --on-blue: #3b82f6; --on-purple: #a855f7; }
     .on-dashboard { font-family: inherit; background: #ffffff; margin: -24px; padding: 24px; min-height: calc(100vh - 80px); }
@@ -356,6 +357,7 @@
             chartInstances[key].destroy();
             chartInstances[key] = null;
         }
+        if (!window.klockinCanRenderChart(el)) return null;
         const chart = new ApexCharts(el, options);
         chartInstances[key] = chart;
         chart.render();
