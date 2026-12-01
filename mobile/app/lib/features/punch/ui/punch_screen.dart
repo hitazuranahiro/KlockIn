@@ -226,14 +226,11 @@ class _PunchScreenState extends ConsumerState<PunchScreen> {
                     detail: l10n.punchSelfieInstructions,
                     icon: Icons.camera_alt_outlined,
                   ),
-                  if (_error case final error?) ...[
-                    const SizedBox(height: 14),
-                    _PunchNotice(text: error, isError: true),
-                  ],
                 ],
               ),
       ),
       bottomNavigationBar: _PunchActionArea(
+        error: _error,
         action: confirmedAt != null
             ? AppButton(
                 label: l10n.punchDone,
@@ -541,10 +538,11 @@ class _PunchFact extends StatelessWidget {
 }
 
 class _PunchActionArea extends StatelessWidget {
-  const _PunchActionArea({required this.action, this.explanation});
+  const _PunchActionArea({required this.action, this.explanation, this.error});
 
   final Widget action;
   final String? explanation;
+  final String? error;
 
   @override
   Widget build(BuildContext context) {
@@ -556,6 +554,10 @@ class _PunchActionArea extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (error case final text?) ...[
+              _PunchNotice(text: text, isError: true),
+              const SizedBox(height: AppSpace.x8),
+            ],
             action,
             if (explanation case final text?) ...[
               const SizedBox(height: 7),

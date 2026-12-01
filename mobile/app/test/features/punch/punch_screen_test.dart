@@ -22,6 +22,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:klockin/core/api/api_failure.dart';
 import 'package:klockin/core/theme/app_theme.dart';
 import 'package:klockin/features/home/data/home_models.dart';
 import 'package:klockin/features/punch/data/punch_controller.dart';
@@ -35,9 +36,10 @@ import 'package:klockin/shared/widgets/hold_to_confirm_button.dart';
 /// Public API only: PunchController's network call is private to the app's
 /// library, so faking it here can't accidentally exercise it.
 class _FakePunchController implements PunchController {
-  _FakePunchController({this.detectedAddress});
+  _FakePunchController({this.detectedAddress, this.submitFailure});
 
   final String? detectedAddress;
+  final ApiFailure? submitFailure;
   int submitCalls = 0;
 
   @override
@@ -56,6 +58,7 @@ class _FakePunchController implements PunchController {
     DateTime? punchedAt,
   }) async {
     submitCalls++;
+    if (submitFailure case final failure?) throw failure;
     // A second call is exactly the server behaviour this bug produced: the
     // real endpoint has no queue, so calling it twice for one hold is the
     // "already checked out" failure, not a success.
@@ -76,6 +79,8 @@ Future<void> _pumpPunch(
   _FakePunchController fake, {
   TargetPlatform platform = TargetPlatform.android,
   Future<Object?> Function(MethodCall)? previewHandler,
+  Size surfaceSize = const Size(390, 844),
+  double textScale = 1,
 }) async {
   debugDefaultTargetPlatformOverride = platform;
   addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -85,7 +90,7 @@ Future<void> _pumpPunch(
     previewHandler ?? (_) async => null,
   );
   addTearDown(() => messenger.setMockMethodCallHandler(_locationPreview, null));
-  tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+  tester.view.physicalSize = surfaceSize * 3;
   tester.view.devicePixelRatio = 3.0;
   addTearDown(tester.view.reset);
 
@@ -120,6 +125,12 @@ Future<void> _pumpPunch(
       overrides: [punchControllerProvider.overrideWithValue(fake)],
       child: MaterialApp.router(
         theme: buildAppTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         localizationsDelegates: const [
           AppL10n.delegate,
           GlobalMaterialLocalizations.delegate,
@@ -211,6 +222,59 @@ void main() {
 
         // No further submit happened on the way out.
         expect(fake.submitCalls, 1);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'a checkout rejection stays visible and announced next to the action',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        const message = 'Wait at least three minutes between punches.';
+        final fake = _FakePunchController(
+          submitFailure: const ApiUnknown(message),
+        );
+        await _pumpPunch(
+          tester,
+          fake,
+          surfaceSize: const Size(320, 568),
+          textScale: 1.7,
+        );
+
+        final action = find.byType(HoldToConfirmButton);
+        final gesture = await tester.startGesture(tester.getCenter(action));
+        await pumpTicks(tester, const Duration(milliseconds: 1350));
+        await gesture.up();
+        await tester.pump();
+
+        final error = find.text(message);
+        final footer = tester.widget<Scaffold>(find.byType(Scaffold));
+        expect(
+          find.descendant(
+            of: find.byWidget(footer.bottomNavigationBar!),
+            matching: error,
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .getSemantics(error)
+              .getSemanticsData()
+              .flagsCollection
+              .isLiveRegion,
+          isTrue,
+        );
+        expect(tester.getTopLeft(error).dy, greaterThanOrEqualTo(0));
+        expect(
+          tester.getBottomRight(error).dy,
+          lessThan(tester.getTopLeft(action).dy),
+        );
+        expect(action.hitTestable(), findsOneWidget);
+        expect(fake.submitCalls, 1);
+        expect(tester.takeException(), isNull);
       } finally {
         semantics.dispose();
       }
