@@ -458,14 +458,9 @@ def _blocked_required_tasks_message(employees, stage):
     ``stage`` is blocked by required tasks that are not yet completed in
     their current stage. Returns None if the move is allowed.
     """
-    if stage.sequence is None:
-        return None
     blocked_lines = []
     for employee in employees:
-        current_stage = employee.stage_id
-        if not current_stage or current_stage.sequence is None:
-            continue
-        pending_tasks = employee.pending_required_tasks(current_stage)
+        pending_tasks = employee.pending_required_tasks_for_move(stage)
         if pending_tasks.exists():
             task_titles = ", ".join(pending_tasks.values_list("title", flat=True))
             blocked_lines.append(f"{employee}: {task_titles}")

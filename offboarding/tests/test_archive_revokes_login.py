@@ -18,7 +18,13 @@ from django.urls import reverse
 
 from klockin.klockin_middlewares import set_selected_company
 from klockin.testkit import make_company, make_employee, make_user
-from offboarding.models import Offboarding, OffboardingEmployee, OffboardingStage
+from offboarding.models import (
+    EmployeeTask,
+    Offboarding,
+    OffboardingEmployee,
+    OffboardingStage,
+    OffboardingTask,
+)
 
 
 class ArchivedStageRevokesLoginTests(TestCase):
@@ -117,3 +123,32 @@ class ArchivedStageRevokesLoginTests(TestCase):
             "moving someone out of the archived stage must give their login "
             "back, not just their employee record",
         )
+
+    def test_required_tasks_block_forward_moves_and_allow_return_to_notice(self):
+        interview = OffboardingStage.objects.create(
+            title="Exit interview", type="interview", offboarding_id=self.offboarding,
+            sequence=1,
+        )
+        self.archived_stage.sequence = 2
+        self.archived_stage.save(update_fields=["sequence"])
+        self.assertEqual(self._move_to(interview).status_code, 200)
+        required = OffboardingTask.objects.create(
+            title="Collect feedback", stage_id=interview, is_required=True,
+        )
+        EmployeeTask.objects.bulk_create([
+            EmployeeTask(employee_id=self.record, task_id=required),
+        ])
+
+        check_url = reverse("offboarding-kanban-required-task-check")
+        for stage, blocked in ((self.archived_stage, True), (self.notice_stage, False)):
+            check = self.client.get(
+                check_url, {"objectId": self.record.pk, "groupId": stage.pk},
+            )
+            self.assertIs(check.json()["blocked"], blocked)
+
+        self.assertContains(self._move_to(self.archived_stage), "Collect feedback")
+        self.record.refresh_from_db()
+        self.assertEqual(self.record.stage_id, interview)
+        self.assertEqual(self._move_to(self.notice_stage).status_code, 200)
+        self.record.refresh_from_db()
+        self.assertEqual(self.record.stage_id, self.notice_stage)

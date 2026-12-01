@@ -246,6 +246,14 @@ class OffboardingEmployee(HorillaModel):
             },
         )
 
+    def pending_required_tasks_for_move(self, target):
+        current = self.stage_id
+        if not current or current.sequence is None or target.sequence is None:
+            return OffboardingTask.objects.none()
+        if (target.sequence, target.pk) <= (current.sequence, current.pk):
+            return OffboardingTask.objects.none()
+        return self.pending_required_tasks(current)
+
     def pending_required_tasks(self, stage=None):
         """
         Required offboarding tasks assigned to this employee in ``stage``

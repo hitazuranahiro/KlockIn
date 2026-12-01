@@ -991,15 +991,7 @@ class OffboardingKanbanRequiredTaskCheck(View):
         if not offboarding_employee or not target_stage:
             return JsonResponse({"blocked": False})
 
-        current_stage = offboarding_employee.stage_id
-        if (
-            not current_stage
-            or current_stage.sequence is None
-            or target_stage.sequence is None
-        ):
-            return JsonResponse({"blocked": False})
-
-        pending_tasks = offboarding_employee.pending_required_tasks(current_stage)
+        pending_tasks = offboarding_employee.pending_required_tasks_for_move(target_stage)
         if pending_tasks.exists():
             task_titles = ", ".join(pending_tasks.values_list("title", flat=True))
             message = str(

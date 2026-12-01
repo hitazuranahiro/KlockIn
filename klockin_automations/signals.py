@@ -164,7 +164,9 @@ def start_automation():
         Method to start signal connection accordingly to the automation
         """
         clear_connection()
-        automations = MailAutomation.objects.filter(is_active=True)
+        automations = MailAutomation.objects.filter(
+            is_active=True, condition_querystring__isnull=False
+        )
         for automation in automations:
 
             condition_querystring = automation.condition_querystring.replace(
@@ -285,7 +287,9 @@ def start_automation():
             INSTANCE_HANDLERS.clear()
 
         clear_instance_signal_connection()
-        automations = MailAutomation.objects.filter(is_active=True)
+        automations = MailAutomation.objects.filter(
+            is_active=True, condition_querystring__isnull=False
+        )
         for automation in automations:
             model_class = get_model_class(automation.model)
 

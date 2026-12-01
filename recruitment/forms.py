@@ -12,6 +12,7 @@ from django import forms
 from django.apps import apps
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.template.loader import render_to_string
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from base.forms import Form
@@ -1371,21 +1372,20 @@ class ScheduleInterviewForm(BaseModelForm):
         self.fields["interview_date"].widget = forms.DateInput(
             attrs={"type": "date", "class": "oh-input w-100"}
         )
-        if self.instance.pk:
-            self.fields["interview_time"] = forms.CharField(
-                required=False,
-                widget=forms.TimeInput(
-                    attrs={"type": "time", "class": "oh-input w-100"}
-                ),
-            )
-        else:
-            self.fields["interview_time"] = forms.TimeField(
-                required=True,
-                input_formats=["%H:%M", "%I:%M %p", "%H:%M:%S", "%I:%M:%S %p"],
-                widget=forms.TimeInput(
-                    attrs={"type": "time", "class": "oh-input w-100"}
-                ),
-            )
+        self.fields["interview_time"] = forms.TimeField(
+            required=not self.instance.pk,
+            input_formats=[
+                "%H:%M",
+                "%I:%M %p",
+                "%H:%M:%S",
+                "%I:%M:%S %p",
+                "%I:%M%p",
+                "%H:%M:%S.%f",
+            ],
+            widget=forms.TimeInput(
+                attrs={"type": "time", "class": "oh-input w-100"}
+            ),
+        )
         candidate_attr = {
             "hx-include": "#InterviewCreateForm",
             "hx-target": "#id_employee_id_parent_div",
@@ -1406,37 +1406,26 @@ class ScheduleInterviewForm(BaseModelForm):
         cleaned_data = super().clean() or {}
         interview_date = cleaned_data.get("interview_date")
         interview_time = cleaned_data.get("interview_time")
-        raw_interview_time = (self.data.get("interview_time") or "").strip()
         managers = cleaned_data.get("employee_id") or []
 
-        if instance.pk:
-            parsed_time = None
-            if raw_interview_time:
-                for fmt in (
-                    "%H:%M",
-                    "%I:%M %p",
-                    "%H:%M:%S",
-                    "%I:%M:%S %p",
-                    "%I:%M%p",
-                    "%H:%M:%S.%f",
-                ):
-                    try:
-                        parsed_time = datetime.strptime(raw_interview_time, fmt).time()
-                        break
-                    except ValueError:
-                        continue
-            cleaned_data["interview_time"] = parsed_time or instance.interview_time
-            interview_time = cleaned_data.get("interview_time")
+        if instance.pk and interview_time is None and "interview_time" not in self.errors:
+            interview_time = instance.interview_time
+            cleaned_data["interview_time"] = interview_time
 
-        if not instance.pk and interview_date and interview_date < date.today():
-            self.add_error("interview_date", _("Interview date cannot be in the past."))
-
-        if not instance.pk and interview_time:
-            now = datetime.now().time()
-            if (
-                not instance.pk
-                and interview_date == date.today()
-                and interview_time < now
+        rescheduling = not instance.pk or (
+            interview_date != instance.interview_date
+            or interview_time != instance.interview_time
+        )
+        if rescheduling and interview_date:
+            now = timezone.localtime()
+            if interview_date < now.date():
+                self.add_error(
+                    "interview_date", _("Interview date cannot be in the past.")
+                )
+            elif (
+                interview_date == now.date()
+                and interview_time
+                and interview_time < now.time()
             ):
                 self.add_error(
                     "interview_time", _("Interview time cannot be in the past.")
