@@ -9,10 +9,10 @@
                     title="{% trans 'Approve Cancellation' %}" class="oh-btn oh-btn--success w-100">
                     <ion-icon class="me-1" name="checkmark-outline"></ion-icon>
                 </a>
-                <a href="#" data-toggle="oh-modal-toggle" data-target="#rejectModal" hx-get="{% url 'leave-cancellation-reject' instance.id %}" hx-target="#rejectForm"
+                <button type="button" data-create-dialog-trigger data-toggle="oh-modal-toggle" data-target="#rejectModal" hx-get="{% url 'leave-cancellation-reject' instance.id %}" hx-target="#rejectForm"
                     title="{% trans 'Reject Cancellation' %}" class="oh-btn oh-btn--danger w-100">
                     <ion-icon class="me-1" name="close-circle-outline"></ion-icon>
-                </a>
+                </button>
             {% endif %}
         {% else %}
         {% if instance.is_approved and instance.status == 'requested' and perms.leave.change_leaverequest or can_manage %}
@@ -48,11 +48,11 @@
         {% endif %}
         {% if instance.status != 'rejected' and instance.end_date >= current_date and perms.leave.change_leaverequest or can_manage %}
         {% comment %} {% if instance.status != 'cancelled' %} {% endcomment %}
-        <a type="submit" data-toggle="oh-modal-toggle"
+        <button type="button" data-create-dialog-trigger data-toggle="oh-modal-toggle"
             data-target="#rejectModal" hx-get="{% url 'request-cancel' instance.id %}" hx-target="#rejectForm" title="{% trans 'Reject' %}"
             class="oh-btn oh-btn--danger w-100">
             <ion-icon class="me-1" name="close-circle-outline"></ion-icon>
-        </a>
+        </button>
         {% endif %}
         {% endif %}
     </div>

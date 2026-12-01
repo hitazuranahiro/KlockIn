@@ -121,19 +121,21 @@ class BatchWithPayslips:
 class SummaryFollowsPayslipsTests(BatchWithPayslips, Fixture):
     """A batch's figures are read off the payslips inside it, whatever was stored before."""
 
-    def test_refreshing_counts_only_the_active_employees_payslips(self):
-        batch = self._batch()
+    def test_archiving_an_employee_keeps_the_paid_batch_summary(self):
+        batch = self._batch(status=PayrollBatch.PAID)
         self._slip(batch, self.people[0])
         self._slip(batch, self.people[1], gross=300.0, net=250.0)
         left = self.people[1]
         left.is_active = False
         left.save()
-        batch.refresh_totals()
+        response = self.client.get(reverse("payroll-batch-detail", args=[batch.pk]))
+        self.assertEqual(response.status_code, 200)
         batch.refresh_from_db()
         self.assertEqual(
             (batch.generated_count, batch.total_gross, batch.total_net),
-            (1, 100.0, 80.0),
+            (2, 400.0, 330.0),
         )
+        self.assertEqual(batch.people_display(), 2)
 
     def test_deleting_a_payslip_takes_it_out_of_the_summary(self):
         batch = self._batch()
@@ -243,6 +245,14 @@ class PayslipStatusLockTests(BatchWithPayslips, Fixture):
         )
         slip.refresh_from_db()
         self.assertEqual(slip.status, "confirmed")
+
+    def test_unknown_status_does_not_change_a_payslip(self):
+        slip = self._slip(None, self.people[0])
+        self.client.post(
+            reverse("payslip-status-update", args=[slip.pk]), {"status": "unknown"}
+        )
+        slip.refresh_from_db()
+        self.assertEqual(slip.status, "draft")
 
     def test_the_bulk_change_skips_the_locked_ones_and_says_so(self):
         import json
@@ -715,6 +725,21 @@ class StatusTests(Fixture):
         self.batch.refresh_from_db()
         self.assertEqual(self.batch.status, PayrollBatch.DRAFT)
 
+    def test_approval_and_payment_are_refused_when_a_selected_employee_is_missing_a_payslip(self):
+        for line_status in (PayrollBatchLine.FAILED, PayrollBatchLine.SKIPPED):
+            with self.subTest(line_status=line_status):
+                PayrollBatchLine.objects.update_or_create(
+                    payroll_batch=self.batch,
+                    employee_id=self.people[1],
+                    defaults={"status": line_status},
+                )
+                for status in (PayrollBatch.APPROVED, PayrollBatch.PAID):
+                    self.client.post(self.url, {"status": status})
+                    self.batch.refresh_from_db()
+                    self.payslip.refresh_from_db()
+                    self.assertEqual(self.batch.status, PayrollBatch.DRAFT)
+                    self.assertEqual(self.payslip.status, "draft")
+
 
 class DraftRunFixture:
     """A draft run with one payslip. A plain mixin (not a TestCase) so ReopenTests does not inherit and re-run DeleteTests' tests."""
@@ -770,6 +795,11 @@ class DeleteTests(DraftRunFixture, Fixture):
         """
         self.client.post(self.url)
         self.assertEqual(Payslip.objects.count(), 0)
+
+    def test_deleting_a_draft_run_removes_slips_for_archived_employees(self):
+        Employee._base_manager.filter(pk=self.people[0].pk).update(is_active=False)
+        self.client.post(self.url)
+        self.assertFalse(Payslip.objects.filter(pk=self.payslip.pk).exists())
 
 
 class DetailTests(Fixture):

@@ -2,13 +2,10 @@
 Pay-period edge cases around contracts: starts, ends, change-overs and notice periods.
 
 Each contract is paid for the days it was in force, at its own wage. March 2024 has 31 days and no
-holidays here, so a day is wage / 31; April 2024 has 30, so a day is wage / 30. The notice-period
-test is an ``expectedFailure``: payroll does not read the notice end yet, and the test states the
-pay that is due once it does.
+holidays here, so a day is wage / 31; April 2024 has 30, so a day is wage / 30.
 """
 
 from datetime import date, timedelta
-from unittest import expectedFailure
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -197,9 +194,8 @@ class ContractPeriodEdgeCases(ContractFixture):
 
     # --- a notice period that ends inside the period ----------------------------------------
 
-    @expectedFailure
     def test_pay_stops_when_the_notice_period_ends_mid_period(self):
-        """Gap: the contract has no end date and payroll never reads the notice end, so the full period is paid."""
+        """The saved notice end sets the last payable day of an open contract."""
         self.contract("Resigning", START, None, 31000.0)
         OffboardingEmployee.objects.create(
             employee_id=self.employee,
@@ -210,6 +206,29 @@ class ContractPeriodEdgeCases(ContractFixture):
         self.assertEqual(slips[-1].end_date, day(20))
         self.assertAlmostEqual(
             self.paid(slips), self.due(31000.0, START, day(20)), places=2
+        )
+
+    def test_period_after_notice_end_has_no_payable_contract(self):
+        self.contract("Resigning", START, None, 31000.0)
+        OffboardingEmployee.objects.create(
+            employee_id=self.employee,
+            notice_period_starts=START,
+            notice_period_ends=day(20),
+        )
+        self.assertEqual(self.run_period(day(21), END), [])
+
+    def test_a_new_contract_after_notice_end_is_payable(self):
+        self.contract("Resigning", START, day(20), 31000.0)
+        self.contract("Rehired", day(25), None, 31000.0)
+        OffboardingEmployee.objects.create(
+            employee_id=self.employee,
+            notice_period_starts=START,
+            notice_period_ends=day(20),
+        )
+        slips = self.run_period()
+        self.assertEqual(
+            [(p.start_date, p.end_date) for p in slips],
+            [(START, day(20)), (day(25), END)],
         )
 
     def test_a_notice_period_ending_after_the_period_does_not_shorten_it(self):
@@ -353,6 +372,21 @@ class BatchRunOnEachContract(ContractFixture):
         self.assertEqual(
             [(p.start_date, p.end_date) for p in slips], [(day(1, 4), day(20, 4))]
         )
+
+    def test_an_open_contract_with_notice_is_paid_through_its_notice_end(self):
+        self.contract("Leaver", START, None, 31000.0)
+        OffboardingEmployee.objects.create(
+            employee_id=self.employee,
+            notice_period_starts=START,
+            notice_period_ends=day(20),
+        )
+        slips, _batch = self.run_batch(
+            START, END, lambda a, b: _slice_summary((b - a).days + 1)
+        )
+        self.assertEqual(
+            [(p.start_date, p.end_date) for p in slips], [(START, day(20))]
+        )
+        self.assertAlmostEqual(slips[0].basic_pay, 20000.0, places=2)
 
     def test_no_contract_in_the_period_is_excluded_with_a_reason(self):
         self.contract("Long Gone", date(2024, 1, 1), date(2024, 2, 29), 3000.0)

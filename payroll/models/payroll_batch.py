@@ -532,6 +532,15 @@ class PayrollBatch(HorillaModel):
             and self.progress_state != self.DONE
         ):
             return False, _("The batch has not finished generating.")
+        if new_status in (self.APPROVED, self.PAID) and self.status != self.PAID:
+            if not self.payslips.exists():
+                return False, _("Generate at least one payslip before approving or paying this batch.")
+            if self.lines.exclude(
+                status=PayrollBatchLine.DONE, payslip__isnull=False
+            ).exists():
+                return False, _(
+                    "Some employees are missing payslips. Reopen the batch inputs and resolve the affected rows before approving or paying."
+                )
         return True, ""
 
     @property
@@ -546,11 +555,6 @@ class PayrollBatch(HorillaModel):
 
     def breadcrumb_name(self):
         return self.batch_name
-
-    @property
-    def active_payslip_count(self):
-        """Payslips of employees who are still active -- the count a run shows."""
-        return self.payslips.filter(employee_id__is_active=True).count()
 
     # -- columns of the runs list (payroll.cbv.payroll_batch) --------------
     def period_display(self):
@@ -570,7 +574,7 @@ class PayrollBatch(HorillaModel):
         )
 
     def people_display(self):
-        return self.active_payslip_count
+        return self.payslips.order_by().values("employee_id").distinct().count()
 
     def pay_date_display(self):
         return f"{self.pay_date:%d %b %Y}" if self.pay_date else "—"
@@ -603,14 +607,13 @@ class PayrollBatch(HorillaModel):
     @classmethod
     def refresh_stale(cls):
         """Put right every batch whose stored summary no longer matches the payslips inside it."""
-        from django.db.models import Count, Q, Sum
+        from django.db.models import Count, Sum
 
-        live = Q(payslips__employee_id__is_active=True)
         rows = cls._base_manager.annotate(
-            live_count=Count("payslips", filter=live),
-            live_gross=Sum("payslips__gross_pay", filter=live),
-            live_deduction=Sum("payslips__deduction", filter=live),
-            live_net=Sum("payslips__net_pay", filter=live),
+            live_count=Count("payslips"),
+            live_gross=Sum("payslips__gross_pay"),
+            live_deduction=Sum("payslips__deduction"),
+            live_net=Sum("payslips__net_pay"),
         )
         for batch in rows:
             same = (
@@ -626,25 +629,25 @@ class PayrollBatch(HorillaModel):
         """
         Recompute the counters from the payslips actually inside the batch.
 
-        Counted for active employees only, as the batch shows them. Called at the end of a run
-        rather than incremented as it goes (a resumed run would double-count), and again
-        whenever a payslip of the batch is edited or deleted, so the summary never outlives them.
+        Issued payslips keep counting after the employee is archived. Totals are recomputed at
+        the end of a run and whenever a payslip changes, so resuming generation cannot count
+        the same payslip twice.
         """
         from django.db.models import Count, Sum
 
-        active = self.payslips.filter(employee_id__is_active=True)
-        figures = active.aggregate(
+        figures = self.payslips.aggregate(
             count=Count("id"),
             gross=Sum("gross_pay"),
             deduction=Sum("deduction"),
             net=Sum("net_pay"),
+            flagged=Count("id", filter=models.Q(net_pay__lte=0)),
         )
         values = {
             "generated_count": figures["count"] or 0,
             "total_gross": figures["gross"] or 0,
             "total_deductions": figures["deduction"] or 0,
             "total_net": figures["net"] or 0,
-            "flagged_count": active.filter(net_pay__lte=0).count(),
+            "flagged_count": figures["flagged"] or 0,
             "failed_count": self.lines.filter(status=PayrollBatchLine.FAILED).count(),
         }
         for name, value in values.items():

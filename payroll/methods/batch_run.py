@@ -252,8 +252,10 @@ def review(employees, start_date, end_date):
     rows = []
     for employee in ok:
         row = summaries.get(employee.pk, {}) or {}
-        contract = contracts_in_period(employee, start_date, end_date)[-1][0]
-        problems = _exceptions_for(row, employee, contract, start_date, end_date)
+        contract, _, last_payable_day = contracts_in_period(employee, start_date, end_date)[-1]
+        if last_payable_day < end_date:
+            row = _slice_summary(employee, start_date, last_payable_day)
+        problems = _exceptions_for(row, employee, contract, start_date, last_payable_day)
         rows.append(
             {
                 "employee": employee,
@@ -453,7 +455,7 @@ def _generate_one(
     batch, line, employee, summary, payslip_fields, save_payslip, payroll_calculation
 ):
     """One payslip, attached to the batch."""
-    from payroll.models.models import PayrollBatchLine
+    from payroll.models.models import PayrollBatchLine, Payslip
 
     # Checked again here, not only when the run was scoped: someone can be
     # deactivated, or their contract ended, between reviewing and generating.
@@ -475,14 +477,15 @@ def _generate_one(
     # own start_date for a mid-period contract and never restored it, so one late joiner shifted
     # the period for everybody after them.
     payslip = None
+    # The batch owns the full name. Older payslip tools still read a shorter label.
+    legacy_name_limit = Payslip._meta.get_field("group_name").max_length
     for contract, start_date, end_date in slices:
-        if len(slices) == 1:
+        if len(slices) == 1 and end_date == batch.period_end:
             # One contract: the batch's own attendance summary, as it always was. A joiner's or
             # leaver's days outside the contract are unpaid days in it.
             slice_summary, prorate = summary or {}, False
         else:
-            # Several: each contract's days are summarised on their own, and its wage is cut to
-            # them, because the whole period's summary would charge one contract for the other's days.
+            # Use only this slice's dates for a contract change or a shortened final period.
             slice_summary, prorate = (
                 _slice_summary(employee, start_date, end_date),
                 True,
@@ -500,7 +503,7 @@ def _generate_one(
                 result,
                 employee,
                 status="draft",
-                group_name=batch.batch_name,
+                group_name=batch.batch_name[:legacy_name_limit],
                 payroll_batch=batch,
             )
         )

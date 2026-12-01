@@ -21,7 +21,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext_noop
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_http_methods, require_POST
 
 from base.methods import (
     closest_numbers,
@@ -488,6 +488,7 @@ def settings(request):
 
 @login_required
 @permission_required("payroll.change_payslip")
+@require_POST
 def update_payslip_status(request, payslip_id):
     """
     This method is used to update the payslip confirmation status
@@ -497,17 +498,15 @@ def update_payslip_status(request, payslip_id):
     payslip = Payslip.objects.filter(id=payslip_id).first()
     if not payslip:
         return HorillaRedirect(request, message=_("Payslip not found."))
-    if payslip and payslip.status_locked and status != payslip.status:
+    if status not in dict(Payslip.status_choices):
+        messages.error(request, _("Select a valid payslip status."))
+    elif payslip.status_locked and status != payslip.status:
         messages.error(request, payslip.status_lock_message)
-    elif payslip:
+    else:
         payslip.status = status
         payslip.save()
         messages.success(request, _("Payslip status updated"))
-    else:
-        messages.error(request, _("Payslip not found"))
     if view:
-        from .component_views import filter_payslip
-
         return redirect(reverse("payslip-list"))
     data = payslip.pay_head_data
     data["employee"] = payslip.employee_id
@@ -521,36 +520,49 @@ def update_payslip_status(request, payslip_id):
 
 
 @login_required
+@permission_required("payroll.change_payslip")
 @hx_request_required
+@require_POST
 def update_payslip_status_no_id(request):
-    """
-    This method is used to update the payslip confirmation status
-    """
-    message = {"type": "success", "message": "Payslip status updated."}
-    if request.method == "POST":
-        ids_json = request.POST["ids"]
-        ids = json.loads(ids_json)
-        status = request.POST["status"]
-        slips = Payslip.objects.filter(id__in=ids)
-        # Payslips in an approved or paid batch are moved by the batch, not one by one.
-        locked = slips.filter(
-            payroll_batch__status__in=PayrollBatch.PAYSLIP_STATUS_LOCKED
+    """Update the selected payslips that the user can manage."""
+    status = request.POST.get("status")
+    try:
+        ids = json.loads(request.POST.get("ids", "[]"))
+    except json.JSONDecodeError:
+        ids = None
+    if not isinstance(ids, list) or not ids or not all(
+        str(value).isdecimal() for value in ids
+    ):
+        return JsonResponse(
+            {"type": "error", "message": _("Select at least one valid payslip.")},
+            status=400,
         )
-        skipped = locked.count()
-        slips = slips.exclude(pk__in=locked.values("pk"))
-        updated = slips.count()
-        slips.update(status=status)
-        message = {
-            "type": "success",
-            "message": f"{updated} Payslips status updated.",
-        }
-        if skipped:
-            message = {
+    if status not in dict(Payslip.status_choices):
+        return JsonResponse(
+            {"type": "error", "message": _("Select a valid payslip status.")},
+            status=400,
+        )
+
+    slips = Payslip.objects.filter(id__in=ids)
+    # Approved and paid batches control their payslips' status.
+    batch_lock = Q(payroll_batch__status__in=PayrollBatch.PAYSLIP_STATUS_LOCKED)
+    skipped = slips.filter(batch_lock).count()
+    updated = slips.exclude(batch_lock).update(status=status)
+    if skipped:
+        return JsonResponse(
+            {
                 "type": "warning" if updated else "error",
-                "message": f"{updated} Payslips status updated. {skipped} left as they are: "
-                "their batch is approved or paid.",
+                "message": _(
+                    "%(updated)s payslips updated. %(skipped)s left as they are because their batch is approved or paid."
+                ) % {"updated": updated, "skipped": skipped},
             }
-    return JsonResponse(message)
+        )
+    return JsonResponse(
+        {
+            "type": "success",
+            "message": _("%(updated)s payslips updated.") % {"updated": updated},
+        }
+    )
 
 
 def _serve_payslip_document(request, payslip_id, *, html=False, use_preferences=True):

@@ -295,6 +295,22 @@ class GenerationTests(Fixture):
             self.assertEqual(payslip.payroll_batch, batch)
             self.assertEqual(payslip.group_name, "April")
 
+    def test_generating_keeps_the_full_batch_name_with_a_legacy_payslip_label(self):
+        batch = self.make_batch()
+        name = "April payroll with an extended review and regularization tracking label"
+        batch.batch_name = name
+        batch.save(update_fields=["batch_name"])
+        while self.generate(batch):
+            pass
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.batch_name, name)
+        self.assertEqual(batch.payslips.count(), 3)
+        self.assertEqual(
+            set(batch.payslips.values_list("group_name", flat=True)),
+            {name[:50]},
+        )
+
     def test_totals_are_recorded_on_the_batch(self):
         batch = self.make_batch()
         while self.generate(batch):
@@ -352,8 +368,9 @@ class GenerationTests(Fixture):
         self.assertEqual(batch.payslips.count(), 2)
 
 
-class StatusTests(TestCase):
+class StatusTests(Fixture):
     def setUp(self):
+        super().setUp()
         self.batch = PayrollBatch.objects.create(
             batch_name="April", period_start=START, period_end=END
         )
@@ -366,8 +383,28 @@ class StatusTests(TestCase):
     def test_a_finished_run_can_be_approved(self):
         self.batch.progress_state = PayrollBatch.DONE
         self.batch.save()
+        payslip = Payslip.objects.create(
+            employee_id=self.people[0],
+            start_date=START,
+            end_date=END,
+            pay_head_data={},
+            payroll_batch=self.batch,
+        )
+        self.batch.lines.create(
+            employee_id=self.people[0],
+            status=PayrollBatchLine.DONE,
+            payslip=payslip,
+        )
         allowed, _reason = self.batch.can_transition_to(PayrollBatch.APPROVED)
         self.assertTrue(allowed)
+
+    def test_a_finished_run_without_payslips_cannot_be_approved_or_paid(self):
+        self.batch.progress_state = PayrollBatch.DONE
+        for target in (PayrollBatch.APPROVED, PayrollBatch.PAID):
+            with self.subTest(target=target):
+                allowed, reason = self.batch.can_transition_to(target)
+                self.assertFalse(allowed)
+                self.assertIn("at least one payslip", str(reason))
 
     def test_a_paid_run_only_steps_back_to_approved(self):
         """Undoing a payment is allowed, one step; skipping the approval it was paid on is not."""

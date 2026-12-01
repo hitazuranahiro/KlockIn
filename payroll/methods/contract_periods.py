@@ -14,6 +14,7 @@ import contextvars
 from contextlib import contextmanager
 from datetime import timedelta
 
+from django.apps import apps
 from django.db.models import Q
 
 # Expired ones count: an ended contract still has days to be paid in its last period.
@@ -48,6 +49,14 @@ def contracts_in_period(employee, start, end):
     """``[(contract, first_day, last_day)]``: the contracts in force from ``start`` to ``end``, in date order."""
     from payroll.models.models import Contract
 
+    notice_end = None
+    if apps.is_installed("offboarding"):
+        from offboarding.models import OffboardingEmployee
+
+        notice_end = OffboardingEmployee.objects.filter(
+            employee_id=employee, is_active=True
+        ).values_list("notice_period_ends", flat=True).first()
+
     candidates = list(
         Contract.objects.filter(
             employee_id=employee,
@@ -66,6 +75,8 @@ def contracts_in_period(employee, start, end):
     for index, contract in enumerate(candidates):
         first = max(contract.contract_start_date, start)
         last = min(contract.contract_end_date or end, end)
+        if notice_end and contract.contract_start_date <= notice_end:
+            last = min(last, notice_end)
         later = [
             c.contract_start_date
             for c in candidates[index + 1 :]

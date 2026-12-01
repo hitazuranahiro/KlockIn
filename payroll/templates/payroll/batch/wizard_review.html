@@ -140,7 +140,7 @@
 
     <div class="pb__panel mb-3">
       <div class="pb__panel-head">
-        <span>{% trans "Attendance this period" %}</span>
+        <span id="pb-review-heading">{% trans "Attendance this period" %}</span>
         <div class="pb__tools">
           <span class="pb__count" data-row-count
                 data-label-shown="{% trans "shown" %}"></span>
@@ -151,7 +151,8 @@
         </div>
       </div>
       {% if rows %}
-      <div class="max-h-[calc(100vh_-_260px)] overflow-hidden overflow-y-auto overflow-x-auto heightContainer p-2 pt-0">
+      <div class="max-h-[calc(100vh_-_260px)] overflow-hidden overflow-y-auto overflow-x-auto heightContainer p-2 pt-0"
+           role="region" aria-labelledby="pb-review-heading" tabindex="0">
         <table class="fixed-table w-full border-separate" id="pb-review-table" style="min-width:1100px;">
           <thead class="sticky top-0 bg-[white] z-[1]">
             <tr class="border-b border-[#ececec]">

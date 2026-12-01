@@ -12,7 +12,7 @@ from django import forms
 from django.apps import apps
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.http import QueryDict
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -4452,6 +4452,7 @@ class Reimbursement(HorillaModel):
     class Meta:
         ordering = ["-id"]
 
+    @transaction.atomic
     def save(self, *args, **kwargs) -> None:
         request = getattr(klockin_middlewares._thread_locals, "request", None)
         amount_for_leave = (
@@ -4465,9 +4466,7 @@ class Reimbursement(HorillaModel):
             else 1
         )
 
-        # Setting the created use if the used dont have the permission
-        has_perm = request.user.has_perm("payroll.change_reimbursement")
-        if not has_perm:
+        if request and not request.user.has_perm("payroll.change_reimbursement"):
             self.employee_id = request.user.employee_get
         if self.type == "reimbursement" and self.attachment is None:
             raise ValidationError({"attachment": "This field is required"})
@@ -4480,9 +4479,11 @@ class Reimbursement(HorillaModel):
                 ) * amount_for_leave
             self.cfd_to_encash = max((round(self.cfd_to_encash * 2) / 2), 0)
             self.ad_to_encash = max((round(self.ad_to_encash * 2) / 2), 0)
-            assigned_leave = self.leave_type_id.employee_available_leave.filter(
-                employee_id=self.employee_id
-            ).first()
+            assigned_leave = (
+                self.leave_type_id.employee_available_leave.select_for_update(of=("self",))
+                .filter(employee_id=self.employee_id)
+                .first()
+            )
         if self.type == "bonus_encashment":
             if self.status == "requested":
                 self.amount = (self.bonus_to_encash) * amount_for_bonus
@@ -4493,8 +4494,12 @@ class Reimbursement(HorillaModel):
                     proceed = True
                 elif self.type == "bonus_encashment":
                     proceed = False
-                    bonus_points = BonusPoint.objects.get(employee_id=self.employee_id)
-                    if bonus_points.points >= self.bonus_to_encash:
+                    bonus_points = (
+                        BonusPoint.objects.select_for_update(of=("self",))
+                        .filter(employee_id=self.employee_id)
+                        .first()
+                    )
+                    if bonus_points and bonus_points.points >= self.bonus_to_encash:
                         proceed = True
                         bonus_points.points -= self.bonus_to_encash
                         bonus_points.reason = "bonus points has been redeemed."
@@ -4579,18 +4584,20 @@ class Reimbursement(HorillaModel):
                     self.status = "requested"
                 super().save(*args, **kwargs)
             elif self.status == "rejected" and self.allowance_id is not None:
-                cfd_days = self.cfd_to_encash
-                available_days = self.ad_to_encash
-                if self.type == "leave encashment":
-                    if assigned_leave:
-                        assigned_leave.available_days = (
-                            assigned_leave.available_days + available_days
-                        )
-                        assigned_leave.carryforward_days = (
-                            assigned_leave.carryforward_days + cfd_days
-                        )
-                        assigned_leave.save()
-                    self.allowance_id.delete()
+                if self.type == "leave_encashment" and assigned_leave:
+                    assigned_leave.available_days += self.ad_to_encash
+                    assigned_leave.carryforward_days += self.cfd_to_encash
+                    assigned_leave.save()
+                elif self.type == "bonus_encashment":
+                    bonus_points, _created = (
+                        BonusPoint.objects.select_for_update(of=("self",))
+                        .get_or_create(employee_id=self.employee_id)
+                    )
+                    bonus_points.points += self.bonus_to_encash
+                    bonus_points.reason = _("Bonus encashment was reversed.")
+                    bonus_points.save()
+                self.allowance_id.delete()
+                self.allowance_id = None
 
     def delete(self, *args, **kwargs):
         request = getattr(klockin_middlewares._thread_locals, "request", None)

@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from klockin.testkit import make_company, make_employee, make_user
 from leave.models import AvailableLeave, LeaveType
-from payroll.models.models import Reimbursement
+from payroll.models.models import Allowance, Reimbursement
 from pms.models import BonusPoint
 
 
@@ -17,6 +17,8 @@ class EmployeeReimbursementFlowTests(TestCase):
         company = make_company("Employee reimbursement workflow")
         cls.user = make_user("employee-reimbursement-flow")
         cls.employee = make_employee(company=company, email=cls.user.email, user=cls.user)
+        cls.admin = make_user("encashment-approver", is_superuser=True)
+        make_employee(company=company, email=cls.admin.email, user=cls.admin)
         cls.leave_type = LeaveType.objects.create(
             name="Annual", company_id=company, total_days=10, is_encashable=True
         )
@@ -94,3 +96,56 @@ class EmployeeReimbursementFlowTests(TestCase):
             self.assertEqual(reimbursement.description, "Updated reimbursement note")
             self.assertEqual(reimbursement.attachment.name, original_attachment)
             self.assertTrue(original_attachment)
+
+    def test_admin_reverses_leave_encashment_without_a_duplicate_refund(self):
+        balance = AvailableLeave.objects.get(employee_id=self.employee)
+        balance.carryforward_days = 2
+        balance.save()
+        claim = Reimbursement.objects.create(
+            title="Leave encashment",
+            employee_id=self.employee,
+            type="leave_encashment",
+            allowance_on=timezone.localdate(),
+            leave_type_id=self.leave_type,
+            ad_to_encash=2,
+            cfd_to_encash=1,
+        )
+        self.client.force_login(self.admin)
+        decision = reverse("approve-reimbursements")
+        self.client.get(decision, {"ids": claim.pk, "status": "approved"})
+        claim.refresh_from_db()
+        balance.refresh_from_db()
+        self.assertEqual((claim.status, claim.amount), ("approved", 3))
+        self.assertEqual((balance.available_days, balance.carryforward_days), (8, 1))
+        allowance = claim.allowance_id_id
+
+        for _repeat in range(2):
+            self.client.get(decision, {"ids": claim.pk, "status": "canceled"})
+        claim.refresh_from_db()
+        balance.refresh_from_db()
+        self.assertEqual((claim.status, claim.allowance_id_id), ("rejected", None))
+        self.assertFalse(Allowance.objects.filter(pk=allowance).exists())
+        self.assertEqual((balance.available_days, balance.carryforward_days), (10, 2))
+
+    def test_admin_reverses_bonus_encashment_and_removes_its_payout(self):
+        claim = Reimbursement.objects.create(
+            title="Bonus encashment",
+            employee_id=self.employee,
+            type="bonus_encashment",
+            allowance_on=timezone.localdate(),
+            bonus_to_encash=4,
+        )
+        self.client.force_login(self.admin)
+        decision = reverse("approve-reimbursements")
+        self.client.get(decision, {"ids": claim.pk, "status": "approved"})
+        claim.refresh_from_db()
+        allowance = claim.allowance_id_id
+        self.assertEqual((claim.status, claim.amount), ("approved", 4))
+        self.assertEqual(BonusPoint.objects.get(employee_id=self.employee).points, 8)
+
+        for _repeat in range(2):
+            self.client.get(decision, {"ids": claim.pk, "status": "canceled"})
+        claim.refresh_from_db()
+        self.assertEqual((claim.status, claim.allowance_id_id), ("rejected", None))
+        self.assertFalse(Allowance.objects.filter(pk=allowance).exists())
+        self.assertEqual(BonusPoint.objects.get(employee_id=self.employee).points, 12)

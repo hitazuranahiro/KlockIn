@@ -128,7 +128,7 @@
   if (!start || !end) return;
   var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   var FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-  var nameTouched = false;
+  var nameTouched = {% if form.is_bound and form.batch_name.value %}true{% else %}false{% endif %};
   if (name) name.addEventListener('input', function () { nameTouched = true; });
 
   function parse(value) {

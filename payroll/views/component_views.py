@@ -18,6 +18,7 @@ import pandas as pd
 from django.apps import apps
 from django.conf import settings
 from django.contrib import messages
+from django.db import transaction
 from django.db.models import Sum
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
@@ -1977,52 +1978,59 @@ def get_assigned_leaves(request):
 
 @login_required
 @permission_required("payroll.change_reimbursement")
+@transaction.atomic
 def approve_reimbursements(request):
     """
     This method is used to approve or reject the reimbursement request
     """
     ids = request.GET.getlist("ids")
     status = request.GET.get("status")
-    if not status:
-        return HorillaRedirect(request, message=_("Missing required parameters."))
     if status == "canceled":
         status = "rejected"
-    amount = (
-        eval_validate(request.GET.get("amount")) if request.GET.get("amount") else 0
-    )
-    amount = max(0, amount)
-    reimbursements = Reimbursement.objects.filter(id__in=ids)
-    if status and len(status):
-        for reimbursement in reimbursements:
-            if reimbursement.type == "leave_encashment":
-                reimbursement.amount = amount
-            elif reimbursement.type == "bonus_encashment":
-                reimbursement.amount = amount
+    if status not in {"approved", "rejected"} or not ids or not all(
+        pk.isdecimal() for pk in ids
+    ):
+        return HorillaRedirect(request, message=_("Choose a request and a valid decision."))
+    amount = None
+    if request.GET.get("amount"):
+        try:
+            amount = float(request.GET["amount"])
+        except ValueError:
+            amount = float("nan")
+        if not math.isfinite(amount) or amount < 0:
+            return HorillaRedirect(request, message=_("Enter a valid payment amount."))
 
-            emp = reimbursement.employee_id
-            reimbursement.status = status
-            reimbursement.save()
-            if reimbursement.status == "requested":
-                if not (messages.get_messages(request)._queued_messages):
-                    messages.info(request, _("Please check the data you provided."))
-            else:
-                messages.success(
-                    request,
-                    _(f"Request {reimbursement.get_status_display()} successfully"),
-                )
-        if status == "rejected":
-            notify.send(
-                request.user.employee_get,
-                recipient=emp.employee_user_id,
-                verb=gettext_noop("Your reimbursement request has been rejected."),
-                redirect=reverse("view-reimbursement") + f"?id={reimbursement.id}",
-                icon="checkmark",
-            )
+    reimbursements = Reimbursement.objects.select_for_update(of=("self",)).filter(
+        id__in=ids
+    ).order_by("pk")
+    for reimbursement in reimbursements:
+        if reimbursement.status == status:
+            continue
+        if (
+            status == "approved"
+            and amount is not None
+            and reimbursement.type in {"leave_encashment", "bonus_encashment"}
+        ):
+            reimbursement.amount = amount
+        reimbursement.status = status
+        reimbursement.save()
+        if reimbursement.status != status:
+            if not messages.get_messages(request)._queued_messages:
+                messages.info(request, _("Please check the data you provided."))
         else:
+            messages.success(
+                request,
+                _("Request %(status)s successfully")
+                % {"status": reimbursement.get_status_display()},
+            )
             notify.send(
                 request.user.employee_get,
-                recipient=emp.employee_user_id,
-                verb=gettext_noop("Your reimbursement request has been approved."),
+                recipient=reimbursement.employee_id.employee_user_id,
+                verb=(
+                    gettext_noop("Your reimbursement request has been approved.")
+                    if status == "approved"
+                    else gettext_noop("Your reimbursement request has been rejected.")
+                ),
                 redirect=reverse("view-reimbursement") + f"?id={reimbursement.id}",
                 icon="checkmark",
             )

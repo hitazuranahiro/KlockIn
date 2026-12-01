@@ -30,6 +30,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.http import require_POST
 
 from base.methods import paginator_qry
 from employee.models import Employee
@@ -134,6 +135,8 @@ def _next_statuses(batch):
 
 @login_required
 @permission_required("payroll.change_payslip")
+@require_POST
+@transaction.atomic
 def batch_set_status(request, batch_id):
     """
     Move a run to another status, or say why it cannot go there.
@@ -141,7 +144,7 @@ def batch_set_status(request, batch_id):
     Checked here and not only in the template, because the template only hides
     a button.
     """
-    batch = get_object_or_404(PayrollBatch, pk=batch_id)
+    batch = get_object_or_404(PayrollBatch.objects.select_for_update(), pk=batch_id)
     wanted = request.POST.get("status", "")
 
     allowed, reason = batch.can_transition_to(wanted)
@@ -226,7 +229,7 @@ def batch_delete(request, batch_id):
     name = batch.batch_name
     removed = batch.payslips.count()
     with transaction.atomic():
-        batch.payslips.all().delete()
+        batch.payslips.get_queryset().delete()
         batch.delete()
 
     messages.success(
@@ -306,7 +309,7 @@ def batch_reopen(request, batch_id):
         "employee_ids": list(batch.lines.values_list("employee_id_id", flat=True)),
     }
     with transaction.atomic():
-        batch.payslips.all().delete()
+        batch.payslips.get_queryset().delete()
         batch.delete()
 
     request.session[SESSION_KEY] = state

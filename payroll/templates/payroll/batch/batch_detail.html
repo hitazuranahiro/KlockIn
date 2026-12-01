@@ -143,8 +143,7 @@
     <div class="pb__kpis">
       <div class="pb__kpi">
         <div class="pb__kpi-label">{% trans "Payslips" %}</div>
-        <div class="pb__kpi-value">{{ batch.active_payslip_count }}</div>
-        <div class="pb__kpi-note">{% trans "active employees" %}</div>
+        <div class="pb__kpi-value">{{ batch.generated_count }}</div>
       </div>
       <div class="pb__kpi">
         <div class="pb__kpi-label">{% trans "Gross" %}</div>
@@ -250,9 +249,15 @@
               // The status shown beside the title, and the controls it decides (change status, back to inputs, delete).
               var pill = doc.getElementById("pb-status-pill");
               var currentPill = document.getElementById("pb-status-pill");
-              if (pill && currentPill) { currentPill.className = pill.className; currentPill.textContent = pill.textContent; }
               var controls = swapFrom(doc, "#pb-run-controls");
               if (controls && window.htmx) { htmx.process(controls); }
+              // Wait for Alpine to bind the replaced menu before showing the new status.
+              requestAnimationFrame(function () {
+                if (pill && currentPill) {
+                  currentPill.className = pill.className;
+                  currentPill.textContent = pill.textContent;
+                }
+              });
             })
             .catch(function () {});
         }
