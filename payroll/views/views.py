@@ -1493,46 +1493,37 @@ def contract_select_filter(request):
     return JsonResponse(context)
 
 
+def _payslips_for_selection(user):
+    payslips = Payslip.objects.all()
+    if not user.has_perm("payroll.view_payslip"):
+        payslips = payslips.filter(employee_id__employee_user_id=user)
+    return payslips
+
+
 @login_required
 @hx_request_required
 def payslip_select(request):
-    page_number = request.GET.get("page")
-    payslip = Payslip.objects.none()
+    payslips = Payslip.objects.none()
+    if request.GET.get("page") == "all":
+        payslips = _payslips_for_selection(request.user)
 
-    if page_number == "all":
-        if request.user.has_perm("payroll.view_payslip"):
-            payslip = Payslip.objects.all()
-        else:
-            payslip = Payslip.objects.filter(employee_id__employee_user_id=request.user)
-
-    payslip_ids = [str(emp.id) for emp in payslip]
-    total_count = payslip.count()
-
-    context = {"payslip_ids": payslip_ids, "total_count": total_count}
-
-    return JsonResponse(context, safe=False)
+    payslip_ids = [str(pk) for pk in payslips.values_list("pk", flat=True)]
+    return JsonResponse({"payslip_ids": payslip_ids, "total_count": len(payslip_ids)})
 
 
 @login_required
 @hx_request_required
 def payslip_select_filter(request):
-    page_number = request.GET.get("page")
     filtered = request.GET.get("filter")
     filters = json.loads(filtered) if filtered else {}
-    context = {}
+    if request.GET.get("page") != "all":
+        return JsonResponse({})
 
-    if page_number == "all":
-        payslip_filter = PayslipFilter(filters, queryset=Payslip.objects.all())
-
-        # Get the filtered queryset
-        filtered_employees = payslip_filter.qs
-
-        payslip_ids = [str(emp.id) for emp in filtered_employees]
-        total_count = filtered_employees.count()
-
-        context = {"payslip_ids": payslip_ids, "total_count": total_count}
-
-    return JsonResponse(context)
+    payslips = PayslipFilter(
+        filters, queryset=_payslips_for_selection(request.user)
+    ).qs
+    payslip_ids = [str(pk) for pk in payslips.values_list("pk", flat=True)]
+    return JsonResponse({"payslip_ids": payslip_ids, "total_count": len(payslip_ids)})
 
 
 @login_required
