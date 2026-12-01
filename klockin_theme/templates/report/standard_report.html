@@ -63,6 +63,11 @@
     .sr-section__title { margin: 0; font-size: 14px; font-weight: 600; }
 
     .sr-filter-panel { width: min(560px, 90vw); }
+    #sr-filter-toggle[aria-expanded="true"] + .sr-filter-panel {
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
+    }
     .sr-preset-row {
         display: grid; grid-template-columns: 1fr auto;
         gap: 10px 12px; align-items: end; margin-bottom: 14px; padding-bottom: 14px;
@@ -152,13 +157,13 @@
     @media (max-width: 520px) {
         .sr-filter-panel {
             position: fixed;
-            top: 5rem;
+            top: var(--sr-filter-top, 5rem);
             bottom: auto;
             left: 1rem;
             right: 1rem;
             width: auto;
             min-width: 0;
-            max-height: calc(100dvh - 7rem);
+            max-height: calc(100dvh - var(--sr-filter-top, 5rem) - 1rem);
             overflow: auto;
         }
         .sr-filter-grid { grid-template-columns: 1fr; }
@@ -232,11 +237,11 @@
         <h1 class="oh-main__titlebar-title fw-bold mb-0">{{ report_name }}</h1>
     </div>
     <div class="oh-main__titlebar oh-main__titlebar--right">
-        <div class="relative dropdown-wrapper">
-            <button type="button" id="sr-filter-toggle" aria-controls="sr-filters" class="px-5 py-2 h-full bg-[white] rounded-md text-xs flex items-center gap-2 border border-primary-500 hover:border-primary-600 transition duration-300 cursor-pointer">
+        <div class="relative" id="sr-filter-wrapper">
+            <button type="button" id="sr-filter-toggle" aria-controls="sr-filters" aria-expanded="false" class="px-5 py-2 h-full bg-[white] rounded-md text-xs flex items-center gap-2 border border-primary-500 hover:border-primary-600 transition duration-300 cursor-pointer">
                 <ion-icon name="filter"></ion-icon>{% trans "Filter" %}
             </button>
-            <div class="oh-filter-dropdown dropdown-content absolute z-10 bg-white rounded-lg [box-shadow:0px_0px_20px_0px_rgb(0_0_0_/_8%)] p-3 right-0 sr-filter-panel" id="sr-filters">
+            <div class="oh-filter-dropdown dropdown-content absolute z-10 bg-white rounded-lg [box-shadow:0px_0px_20px_0px_rgb(0_0_0_/_8%)] p-3 right-0 sr-filter-panel" id="sr-filters" inert>
                 <div class="sr-preset-row">
                     <div class="sr-field">
                         <label class="oh-label" for="sr-saved-preset">{% trans "Saved filters" %}</label>
@@ -1375,7 +1380,40 @@
         });
     }
     presetInput.addEventListener("change", syncCustomVisibility);
-    document.getElementById("sr-apply").addEventListener("click", load);
+    const filterToggle = document.getElementById("sr-filter-toggle");
+    const filterPanel = document.getElementById("sr-filters");
+    const filterWrapper = document.getElementById("sr-filter-wrapper");
+
+    function showFilters(open) {
+        filterToggle.setAttribute("aria-expanded", String(open));
+        filterPanel.inert = !open;
+        if (open) {
+            const anchor = filterToggle.getBoundingClientRect().bottom + 8;
+            const top = Math.min(Math.max(anchor, 80), window.innerHeight / 2);
+            filterPanel.style.setProperty("--sr-filter-top", `${top}px`);
+        }
+    }
+
+    filterToggle.addEventListener("click", () => {
+        showFilters(filterToggle.getAttribute("aria-expanded") !== "true");
+    });
+    filterWrapper.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !filterPanel.inert) {
+            event.preventDefault();
+            showFilters(false);
+            filterToggle.focus();
+        }
+    });
+    document.addEventListener("pointerdown", (event) => {
+        if (!filterPanel.inert && !filterWrapper.contains(event.target)) {
+            showFilters(false);
+        }
+    });
+    document.getElementById("sr-apply").addEventListener("click", () => {
+        showFilters(false);
+        filterToggle.focus();
+        load();
+    });
     document.getElementById("sr-reset").addEventListener("click", resetFilters);
     const exportXlsxBtn = document.getElementById("sr-export-xlsx");
     if (exportXlsxBtn) {
