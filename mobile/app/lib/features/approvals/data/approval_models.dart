@@ -325,11 +325,19 @@ class ApprovalItem {
       d == d.roundToDouble() ? d.toStringAsFixed(0) : d.toStringAsFixed(2);
 }
 
-/// Everything waiting on this manager, newest first.
+enum ApprovalDecisionPhase { undoable, submitting }
+
+/// Available requests, newest first, and any sources that could not load.
 class ApprovalInbox {
-  const ApprovalInbox(this.items);
+  const ApprovalInbox(
+    this.items, {
+    this.unavailableKinds = const {},
+    this.pendingDecisions = const {},
+  });
 
   final List<ApprovalItem> items;
+  final Set<ApprovalKind> unavailableKinds;
+  final Map<String, ApprovalDecisionPhase> pendingDecisions;
 
   static const empty = ApprovalInbox([]);
 

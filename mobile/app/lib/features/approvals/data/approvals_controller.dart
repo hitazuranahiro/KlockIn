@@ -1,18 +1,6 @@
-/// The approvals queue, with the design's undo window.
-///
-/// A decision is not sent the moment it is made. The card disappears, a
-/// toast offers Undo for as long as the toast is visible, and only when that
-/// window closes does the request go to the server. That is the only way an
-/// Undo can be honest here: none of these endpoints can take a decision back
-/// once made, so "undo" after sending would mean a second, opposite decision
-/// the employee may already have been notified about.
-///
-/// Each decision has its own timer. Deciding a second card while the first
-/// is still in its window replaces the toast (one at a time) but does not
-/// cancel the first decision -- it still commits when its own time is up.
-///
-/// ponytail: decisions still inside their window are lost if the app is
-/// killed in those few seconds. Persist them if that turns out to matter.
+/// Queues decisions for a short undo window and keeps their status pending
+/// until the server responds. The provider outlives the screen, so normal
+/// navigation does not discard a decision.
 library;
 
 import 'dart:async';
@@ -25,82 +13,190 @@ import '../../../shared/widgets/toast.dart';
 import 'approval_models.dart';
 import 'approvals_api.dart';
 
+typedef _ApprovalAccount = ({String host, int employeeId});
+
+_ApprovalAccount? _accountFor(Session? session) {
+  if (session == null || !session.capabilities.isManager) return null;
+  return (host: session.host, employeeId: session.user.id);
+}
+
+class _PendingDecision {
+  _PendingDecision(this.item, {required this.approve});
+
+  final ApprovalItem item;
+  final bool approve;
+  Timer? timer;
+  ToastMessage? toast;
+
+  ApprovalDecisionPhase get phase => timer == null
+      ? ApprovalDecisionPhase.submitting
+      : ApprovalDecisionPhase.undoable;
+}
+
 class ApprovalsController extends AsyncNotifier<ApprovalInbox> {
   /// Overridable so tests need not wait out the real toast.
   Duration get undoWindow => ToastController.visibleFor;
 
-  List<ApprovalItem> _fetched = const [];
-
-  /// Decided but not yet confirmed by the server -- still inside the undo
-  /// window, or in flight. Hidden from the queue either way.
-  final Map<String, Timer?> _held = {};
+  Object? _scope;
+  _ApprovalAccount? _account;
+  ApprovalInbox _loaded = ApprovalInbox.empty;
+  Set<String>? _completedDuringRefresh;
+  final Map<String, _PendingDecision> _pending = {};
 
   @override
   Future<ApprovalInbox> build() async {
-    final session = ref.watch(sessionProvider);
-    if (session == null || !session.capabilities.isManager) {
-      _fetched = const [];
-      return ApprovalInbox.empty;
-    }
-    _fetched =
-        (await ref
-                .read(approvalsApiProvider)
-                .fetchInbox(
-                  selfId: session.user.id,
-                  currencySymbol: session.capabilities.currencySymbol,
-                ))
-            .items;
-    return _visible();
+    final account = ref.watch(sessionProvider.select(_accountFor));
+    final scope = Object();
+    _scope = scope;
+    _account = account;
+    _loaded = ApprovalInbox.empty;
+    ref.onDispose(() {
+      _scope = null;
+      _completedDuringRefresh = null;
+      for (final decision in _pending.values) {
+        decision.timer?.cancel();
+      }
+      _pending.clear();
+    });
+
+    if (account == null) return ApprovalInbox.empty;
+    final inbox = await _fetch(account);
+    if (!_isCurrent(scope)) return ApprovalInbox.empty;
+    _loaded = inbox;
+    return _snapshot();
   }
 
-  ApprovalInbox _visible() =>
-      ApprovalInbox(_fetched.where((i) => !_held.containsKey(i.key)).toList());
+  bool _isCurrent(Object scope) =>
+      identical(_scope, scope) &&
+      ref.mounted &&
+      _account == _accountFor(ref.read(sessionProvider));
 
-  void _publish() => state = AsyncData(_visible());
+  Future<ApprovalInbox> _fetch(_ApprovalAccount account) => ref
+      .read(approvalsApiProvider)
+      .fetchInbox(
+        selfId: account.employeeId,
+        currencySymbol: ref.read(sessionProvider)?.capabilities.currencySymbol,
+      );
+
+  Future<void> refresh() async {
+    final scope = _scope;
+    final account = _account;
+    if (account == null || scope == null || !_isCurrent(scope)) return;
+    if (!state.hasValue && !state.hasError) return;
+    // A decision confirmed during a refresh may still appear in the response
+    // from that earlier request.
+    final completed = <String>{};
+    _completedDuringRefresh = completed;
+    try {
+      final inbox = await _fetch(account);
+      if (!_isCurrent(scope) ||
+          !identical(_completedDuringRefresh, completed)) {
+        return;
+      }
+      _loaded = ApprovalInbox(
+        inbox.items.where((item) => !completed.contains(item.key)).toList(),
+        unavailableKinds: inbox.unavailableKinds,
+      );
+      _publish();
+    } catch (error, stack) {
+      if (_isCurrent(scope) && identical(_completedDuringRefresh, completed)) {
+        state = AsyncError(error, stack);
+      }
+    } finally {
+      if (identical(_completedDuringRefresh, completed)) {
+        _completedDuringRefresh = null;
+      }
+    }
+  }
+
+  ApprovalInbox _snapshot() {
+    final items = {for (final item in _loaded.items) item.key: item};
+    for (final decision in _pending.values) {
+      items.putIfAbsent(decision.item.key, () => decision.item);
+    }
+    return ApprovalInbox(
+      items.values.toList(),
+      unavailableKinds: _loaded.unavailableKinds,
+      pendingDecisions: {
+        for (final entry in _pending.entries) entry.key: entry.value.phase,
+      },
+    );
+  }
+
+  void _publish() => state = AsyncData(_snapshot());
 
   void decide(ApprovalItem item, {required bool approve}) {
-    if (_held.containsKey(item.key)) return;
-    _held[item.key] = Timer(undoWindow, () => _commit(item, approve));
+    final scope = _scope;
+    if (scope == null || _account == null || !_isCurrent(scope)) return;
+    if (_pending.containsKey(item.key) || (!approve && !item.canReject)) return;
+    if (!_loaded.items.any((candidate) => candidate.key == item.key)) return;
+
+    final decision = _PendingDecision(item, approve: approve);
+    _pending[item.key] = decision;
+    decision.timer = Timer(undoWindow, () => _commit(scope, decision));
     _publish();
 
-    final verb = approve ? 'Approved' : 'Rejected';
     ref
         .read(toastProvider.notifier)
         .show(
-          '$verb · ${_possessive(item.name)} ${item.kind.label.toLowerCase()}',
-          onUndo: () => undo(item),
+          approve ? 'Approval pending' : 'Rejection pending',
+          onUndo: () => _undo(scope, decision),
         );
+    decision.toast = ref.read(toastProvider);
   }
 
   void undo(ApprovalItem item) {
-    final timer = _held[item.key];
-    // Null means already in flight -- too late to take back.
-    if (timer == null) return;
-    timer.cancel();
-    _held.remove(item.key);
-    _publish();
+    final scope = _scope;
+    final decision = _pending[item.key];
+    if (scope != null && decision != null) _undo(scope, decision);
   }
 
-  Future<void> _commit(ApprovalItem item, bool approve) async {
-    _held[item.key] = null;
+  void _undo(Object scope, _PendingDecision decision) {
+    final key = decision.item.key;
+    if (!_isCurrent(scope) || !identical(_pending[key], decision)) return;
+    final timer = decision.timer;
+    if (timer == null) return;
+    timer.cancel();
+    _pending.remove(key);
+    _publish();
+    if (identical(ref.read(toastProvider), decision.toast)) {
+      ref.read(toastProvider.notifier).dismiss();
+    }
+  }
+
+  Future<void> _commit(Object scope, _PendingDecision decision) async {
+    final item = decision.item;
+    if (!_isCurrent(scope) || !identical(_pending[item.key], decision)) return;
+    decision.timer = null;
+    _publish();
+
+    final api = ref.read(approvalsApiProvider);
+    ApiFailure? failure;
     try {
-      await ref.read(approvalsApiProvider).decide(item, approve: approve);
-      _fetched = _fetched.where((i) => i.key != item.key).toList();
-      _held.remove(item.key);
-      _publish();
-    } on ApiFailure catch (failure) {
-      // Back in the queue, with the reason -- a decision that silently did
-      // not happen is the worst outcome this screen can have.
-      _held.remove(item.key);
-      _publish();
+      await api.decide(item, approve: decision.approve);
+    } catch (error) {
+      failure = error is ApiFailure ? error : const ApiUnknown();
+    }
+    if (!_isCurrent(scope) || !identical(_pending[item.key], decision)) return;
+
+    _pending.remove(item.key);
+    final subject =
+        '${_possessive(item.name)} ${item.kind.label.toLowerCase()}';
+    if (failure == null) {
+      _completedDuringRefresh?.add(item.key);
+      _loaded = ApprovalInbox(
+        _loaded.items.where((request) => request.key != item.key).toList(),
+        unavailableKinds: _loaded.unavailableKinds,
+      );
+      final verb = decision.approve ? 'Approved' : 'Rejected';
+      ref.read(toastProvider.notifier).show('$verb · $subject');
+    } else {
+      final verb = decision.approve ? 'approve' : 'reject';
       ref
           .read(toastProvider.notifier)
-          .show(
-            "Couldn't ${approve ? 'approve' : 'reject'} "
-            '${_possessive(item.name)} ${item.kind.label.toLowerCase()}: '
-            '${failure.message}',
-          );
+          .show("Couldn't $verb $subject: ${failure.message}");
     }
+    _publish();
   }
 
   static String _possessive(String name) {

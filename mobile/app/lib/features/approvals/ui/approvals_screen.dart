@@ -14,11 +14,7 @@ import '../../../shared/widgets/error_state_card.dart';
 import '../data/approval_models.dart';
 import '../data/approvals_controller.dart';
 
-/// The manager's inbox: one card per request waiting on them.
-///
-/// Approve / Reject act in one tap -- the card goes, a toast offers Undo,
-/// and the decision is only sent when that window closes (see
-/// ApprovalsController). Conflict warnings are advisory, never blocking.
+/// The manager's inbox, including decisions awaiting server confirmation.
 class ApprovalsScreen extends ConsumerStatefulWidget {
   const ApprovalsScreen({super.key});
 
@@ -49,7 +45,7 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
           Expanded(
             child: RefreshIndicator(
               color: AppColors.brandStrong,
-              onRefresh: () async => ref.refresh(approvalsProvider.future),
+              onRefresh: ref.read(approvalsProvider.notifier).refresh,
               child: _body(inbox),
             ),
           ),
@@ -65,7 +61,7 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
       if (error != null) {
         return ErrorStateCard(
           failure: error is ApiFailure ? error : const ApiUnknown(),
-          onRetry: () => ref.invalidate(approvalsProvider),
+          onRetry: ref.read(approvalsProvider.notifier).refresh,
         );
       }
       return ListView(
@@ -102,20 +98,27 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
           ],
         ),
         const SizedBox(height: AppSpace.x16),
-        if (visible.isEmpty)
-          const _AllCaughtUp()
-        else
-          for (final item in visible) ...[
-            _ApprovalCard(
-              key: ValueKey(item.key),
-              item: item,
-              onApprove: () => controller.decide(item, approve: true),
-              onReject: item.canReject
-                  ? () => controller.decide(item, approve: false)
-                  : null,
-            ),
-            const SizedBox(height: AppSpace.x12),
-          ],
+        if (data.unavailableKinds.isNotEmpty) ...[
+          _UnavailableApprovals(
+            kinds: data.unavailableKinds,
+            onRetry: controller.refresh,
+          ),
+          const SizedBox(height: AppSpace.x12),
+        ] else if (visible.isEmpty)
+          const _AllCaughtUp(),
+        for (final item in visible) ...[
+          _ApprovalCard(
+            key: ValueKey(item.key),
+            item: item,
+            phase: data.pendingDecisions[item.key],
+            onApprove: () => controller.decide(item, approve: true),
+            onReject: item.canReject
+                ? () => controller.decide(item, approve: false)
+                : null,
+            onUndo: () => controller.undo(item),
+          ),
+          const SizedBox(height: AppSpace.x12),
+        ],
       ],
     );
   }
@@ -125,12 +128,16 @@ class _ApprovalCard extends StatelessWidget {
   const _ApprovalCard({
     super.key,
     required this.item,
+    required this.phase,
     required this.onApprove,
     required this.onReject,
+    required this.onUndo,
   });
 
   final ApprovalItem item;
+  final ApprovalDecisionPhase? phase;
   final VoidCallback onApprove;
+  final VoidCallback onUndo;
 
   /// Null where the server has no safe reject for this kind.
   final VoidCallback? onReject;
@@ -217,7 +224,32 @@ class _ApprovalCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: AppSpace.x14),
-          if (onReject != null)
+          if (phase != null)
+            Wrap(
+              spacing: AppSpace.x12,
+              runSpacing: AppSpace.x6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: StatusChip(
+                    phase == ApprovalDecisionPhase.submitting
+                        ? 'Submitting decision'
+                        : 'Decision pending',
+                    tone: StatusTone.warning,
+                  ),
+                ),
+                if (phase == ApprovalDecisionPhase.undoable)
+                  AppButton(
+                    label: 'Undo decision',
+                    compact: true,
+                    expand: false,
+                    tone: AppButtonTone.quiet,
+                    onPressed: onUndo,
+                  ),
+              ],
+            )
+          else if (onReject != null)
             Row(
               children: [
                 Expanded(
@@ -258,6 +290,45 @@ class _ApprovalCard extends StatelessWidget {
     if (elapsed.inMinutes < 60) return '${elapsed.inMinutes.clamp(1, 59)}m';
     if (elapsed.inHours < 24) return '${elapsed.inHours}h';
     return '${elapsed.inDays}d';
+  }
+}
+
+class _UnavailableApprovals extends StatelessWidget {
+  const _UnavailableApprovals({required this.kinds, required this.onRetry});
+
+  final Set<ApprovalKind> kinds;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = kinds.map((kind) => kind.label).join(', ');
+    return AppCard(
+      padding: const EdgeInsets.all(AppSpace.x16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Some approvals couldn’t load', style: AppText.cardTitle),
+                const SizedBox(height: AppSpace.x4),
+                Text(labels, style: AppText.meta),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpace.x8),
+          AppButton(
+            label: 'Retry',
+            compact: true,
+            expand: false,
+            tone: AppButtonTone.quiet,
+            onPressed: onRetry,
+          ),
+        ],
+      ),
+    );
   }
 }
 

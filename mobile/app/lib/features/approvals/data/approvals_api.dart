@@ -24,15 +24,18 @@ import '../../attendance/data/missed_punch_models.dart';
 import 'approval_models.dart';
 
 typedef _Parse = ApprovalItem? Function(Object?);
+typedef _SourceResult = ({
+  List<ApprovalItem> items,
+  bool loaded,
+  ApiFailure? failure,
+});
 
 class ApprovalsApi {
   ApprovalsApi(this._dio);
 
   final Dio _dio;
 
-  /// ponytail: pages capped at 5 x 100 per source. A manager with more than
-  /// 500 open requests of one kind has a problem this screen can't fix;
-  /// raise the cap or add server-side "pending only" filters if it happens.
+  // Bound fetches per source and mark results incomplete if more pages remain.
   static const _pageSize = 100;
   static const _maxPages = 5;
 
@@ -40,8 +43,9 @@ class ApprovalsApi {
     required int selfId,
     String? currencySymbol,
   }) async {
-    final sources = <(String, Map<String, dynamic>, _Parse)>[
+    final sources = <(ApprovalKind, String, Map<String, dynamic>, _Parse)>[
       (
+        ApprovalKind.leave,
         '/leave/request/',
         {'status': 'requested'},
         (v) => ApprovalItem.fromLeave(v, selfId: selfId),
@@ -49,37 +53,44 @@ class ApprovalsApi {
       (
         // HR 2.2.0+. Older servers have no such status and answer with an
         // empty list, so this source simply contributes nothing there.
+        ApprovalKind.leaveCancellation,
         '/leave/request/',
         {'status': 'cancel_requested'},
         (v) => ApprovalItem.fromLeaveCancellation(v, selfId: selfId),
       ),
       (
+        ApprovalKind.allocation,
         '/leave/allocation-request/',
         const {},
         (v) => ApprovalItem.fromAllocation(v, selfId: selfId),
       ),
       (
+        ApprovalKind.attendance,
         '/attendance/attendance-request/',
         const {},
         (v) => ApprovalItem.fromAttendanceRequest(v, selfId: selfId),
       ),
       (
+        ApprovalKind.missedPunch,
         missedPunchPath,
         const {'scope': 'approvals'},
         (v) => ApprovalItem.fromMissedPunch(v, selfId: selfId),
       ),
       (
+        ApprovalKind.shift,
         '/base/shift-requests/',
         const {},
         (v) => ApprovalItem.fromShift(v, selfId: selfId),
       ),
       (
+        ApprovalKind.workType,
         '/base/worktype-requests/',
         const {},
         (v) => ApprovalItem.fromWorkType(v, selfId: selfId),
       ),
       (
         // The server's spelling.
+        ApprovalKind.reimbursement,
         '/payroll/reimbusement/',
         const {},
         (v) => ApprovalItem.fromReimbursement(
@@ -90,54 +101,70 @@ class ApprovalsApi {
       ),
     ];
 
-    // One unavailable source must not blank the others -- but if every one
-    // failed, "All caught up" would be a lie, so that surfaces as an error.
-    final failures = <ApiFailure>[];
     final results = await Future.wait(
-      sources.map((s) async {
-        try {
-          return await _allPages(s.$1, s.$2, s.$3);
-        } on ApiFailure catch (f) {
-          failures.add(f);
-          return const <ApprovalItem>[];
-        }
+      sources.map((source) async {
+        final (kind, path, query, parse) = source;
+        return (kind: kind, result: await _allPages(path, query, parse));
       }),
     );
-    if (failures.length == sources.length) throw failures.first;
+    if (results.every((source) => !source.result.loaded)) {
+      throw results.first.result.failure!;
+    }
 
-    final items = results.expand((r) => r).toList()
+    final items = results.expand((source) => source.result.items).toList()
       ..sort((a, b) {
         if (a.submitted == null && b.submitted == null) return 0;
         if (a.submitted == null) return 1;
         if (b.submitted == null) return -1;
         return b.submitted!.compareTo(a.submitted!);
       });
-    return ApprovalInbox(items);
+    return ApprovalInbox(
+      items,
+      unavailableKinds: {
+        for (final source in results)
+          if (source.result.failure != null) source.kind,
+      },
+    );
   }
 
-  Future<List<ApprovalItem>> _allPages(
+  Future<_SourceResult> _allPages(
     String path,
     Map<String, dynamic> query,
     _Parse parse,
   ) async {
     final items = <ApprovalItem>[];
-    for (var page = 1; page <= _maxPages; page++) {
-      final body = await _get(path, {
-        ...query,
-        'page_size': _pageSize,
-        'page': page,
-      });
-      final raw = switch (body) {
-        final Map<String, dynamic> map => map['results'],
-        final List list => list,
-        _ => null,
-      };
-      if (raw is! List) break;
-      items.addAll(raw.map(parse).whereType<ApprovalItem>());
-      // A bare list, or a last page, ends it.
-      if (body is! Map<String, dynamic> || body['next'] == null) break;
+    var loaded = false;
+    try {
+      for (var page = 1; page <= _maxPages; page++) {
+        final body = await _get(path, {
+          ...query,
+          'page_size': _pageSize,
+          'page': page,
+        });
+        final raw = switch (body) {
+          final Map<String, dynamic> map => map['results'],
+          final List list => list,
+          _ => null,
+        };
+        if (raw is! List) {
+          throw const ApiIncompatibleServer(
+            'The server returned an invalid approvals list.',
+          );
+        }
+        loaded = true;
+        items.addAll(raw.map(parse).whereType<ApprovalItem>());
+        if (body is! Map<String, dynamic> || body['next'] == null) {
+          return (items: items, loaded: true, failure: null);
+        }
+      }
+      return (
+        items: items,
+        loaded: true,
+        failure: const ApiUnknown('Some approval pages were not loaded.'),
+      );
+    } on ApiFailure catch (failure) {
+      return (items: items, loaded: loaded, failure: failure);
     }
-    return items;
   }
 
   Future<Object?> _get(String path, Map<String, dynamic> query) async {
