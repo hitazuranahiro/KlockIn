@@ -12,18 +12,22 @@ from urllib.parse import parse_qs
 
 import pandas as pd
 from django.contrib import messages
+from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import ProtectedError
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext_noop
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET
 
 from asset.filters import (
     AssetAllocationFilter,
@@ -1337,13 +1341,11 @@ def asset_allocation_individual_view(request, asset_allocation_id):
     return render(request, "request_allocation/individual_allocation.html", context)
 
 
-def convert_nan(val):
-    """
-    Convert NaN values to None.
-    """
-    if pd.isna(val):
+def _asset_import_value(value):
+    """Treat empty cells as missing while keeping literal spreadsheet text."""
+    if pd.isna(value) or value == "":
         return None
-    return val
+    return value
 
 
 fs = FileSystemStorage(location="csv_tmp/")
@@ -1359,6 +1361,7 @@ ASSET_IMPORT_COLUMNS = [
     "Batch number",
     "Status",
 ]
+ASSET_IMPORT_REPORT_TIMEOUT = 30 * 60
 
 
 def spreadsheetml_asset_import(dataframe):
@@ -1375,7 +1378,8 @@ def spreadsheetml_asset_import(dataframe):
             created_count += 1
         except Exception as exception:
             error_row = {
-                column: convert_nan(row.get(column)) for column in ASSET_IMPORT_COLUMNS
+                column: _asset_import_value(row.get(column))
+                for column in ASSET_IMPORT_COLUMNS
             }
             error_row["Error"] = _friendly_import_error(exception)
             error_rows.append(error_row)
@@ -1384,6 +1388,8 @@ def spreadsheetml_asset_import(dataframe):
 
 def _friendly_import_error(exception):
     """Turn raw database errors into messages users can act on."""
+    if isinstance(exception, ValidationError):
+        return " ".join(exception.messages)
     message = str(exception)
     if "UNIQUE constraint failed" in message or "duplicate key" in message:
         if "asset_tracking_id" in message:
@@ -1397,14 +1403,16 @@ def _friendly_import_error(exception):
 
 
 def _import_asset_row(row):
-    asset_name = convert_nan(row["Asset name"])
-    asset_description = convert_nan(row["Description"])
-    asset_tracking_id = convert_nan(row["Serial No."])
-    purchase_date = convert_nan(row["Purchase date"])
-    purchase_cost = convert_nan(row["Purchase cost"])
-    category_name = convert_nan(row["Category"])
-    lot_number = convert_nan(row["Batch number"])
-    status = convert_nan(row["Status"])
+    asset_name = _asset_import_value(row["Asset name"])
+    asset_description = _asset_import_value(row["Description"])
+    asset_tracking_id = _asset_import_value(row["Serial No."])
+    purchase_date = _asset_import_value(row["Purchase date"])
+    purchase_cost = _asset_import_value(row["Purchase cost"])
+    category_name = _asset_import_value(row["Category"])
+    lot_number = _asset_import_value(row["Batch number"])
+    status = str(row["Status"]).strip()
+    if status not in dict(Asset.ASSET_STATUS):
+        raise ValidationError(_("Choose a valid status: Available, In use, or Not-Available."))
 
     asset_category, _created = AssetCategory.objects.get_or_create(
         asset_category_name=category_name
@@ -1423,24 +1431,32 @@ def _import_asset_row(row):
     asset.save()
 
 
-def handle_asset_import_errors(error_rows):
-    """Build a downloadable error sheet and return its dynamic URL path."""
-    from asset.urls import path, urlpatterns
-
+def handle_asset_import_errors(request, error_rows):
+    """Save the error sheet for download by the administrator who uploaded it."""
     data_frame = pd.DataFrame(error_rows)
-    response = HttpResponse(content_type="application/ms-excel")
-    response["Content-Disposition"] = 'attachment; filename="ImportError.xlsx"'
+    response = HttpResponse()
     write_import_xlsx(data_frame, response)
+    report_id = uuid.uuid4()
+    cache.set(
+        f"asset-import-errors:{request.user.pk}:{report_id}", response.content,
+        timeout=ASSET_IMPORT_REPORT_TIMEOUT,
+    )
+    return reverse("asset-import-errors", args=[report_id]).lstrip("/")
 
-    path_info = f"error-sheet-{uuid.uuid4()}"
 
-    def get_error_sheet(request):
-        # one-time download: drop the temporary route once it is served
-        urlpatterns[:] = [p for p in urlpatterns if p.name != path_info]
-        return response
-
-    urlpatterns.append(path(path_info, get_error_sheet, name=path_info))
-    return f"asset/{path_info}"
+@login_required
+@permission_required(perm="asset.add_asset")
+@require_GET
+@never_cache
+def download_asset_import_errors(request, report_id):
+    report = cache.get(f"asset-import-errors:{request.user.pk}:{report_id}")
+    if report is None:
+        raise Http404(_("This import report is no longer available."))
+    return HttpResponse(
+        report,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="ImportError.xlsx"'},
+    )
 
 
 @login_required
@@ -1479,13 +1495,14 @@ def asset_import(request):
         return error_response(str(exception))
 
 
+@transaction.atomic
 def _asset_import_file(request, file, error_response):
     """Run the import for an uploaded file; returns the HTMX response."""
     name = file.name.lower()
     if name.endswith(".csv"):
-        dataframe = pd.read_csv(file)
+        dataframe = pd.read_csv(file, dtype=str, keep_default_na=False)
     elif name.endswith((".xlsx", ".xls")):
-        dataframe = pd.read_excel(file)
+        dataframe = pd.read_excel(file, dtype=object, keep_default_na=False)
     else:
         return error_response(
             _("Unsupported file type. Please upload a .csv or .xlsx file.")
@@ -1501,7 +1518,7 @@ def _asset_import_file(request, file, error_response):
         "created_count": created_count,
         "error_count": len(error_rows),
         "model": _("Assets"),
-        "path_info": handle_asset_import_errors(error_rows) if error_rows else None,
+        "path_info": handle_asset_import_errors(request, error_rows) if error_rows else None,
     }
     response = render(request, "import_popup.html", context)
     response["HX-Retarget"] = "#objectCreateModal"

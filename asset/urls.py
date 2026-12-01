@@ -264,6 +264,7 @@ urlpatterns = [
     ),
     path("asset-excel/", views.asset_excel, name="asset-excel"),
     path("asset-import/", views.asset_import, name="asset-import"),
+    path("asset-import/errors/<uuid:report_id>/", views.download_asset_import_errors, name="asset-import-errors"),
     path("asset-export-excel/", views.asset_export_excel, name="asset-export-excel"),
     # path(
     #     "asset-batch-number-creation",
