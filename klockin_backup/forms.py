@@ -1,16 +1,12 @@
-import os
-import tempfile
+import json
 from pathlib import Path
 
 from django import forms
 from django.core.exceptions import ValidationError
-from django.core.files.base import ContentFile
-from django.core.files.storage import default_storage
 from django.template.loader import render_to_string
 from django.utils.translation import gettext_lazy as _
 
 from base.forms import ModelForm
-from klockin_backup.gdrive import authenticate
 
 from .models import GoogleDriveBackup, LocalBackup
 
@@ -79,122 +75,79 @@ class LocalBackupSetupForm(ModelForm):
 
 class GdriveBackupSetupForm(ModelForm):
     verbose_name = _("Google Drive Backup")
-    backup_db = forms.BooleanField(
+    backup_db = forms.BooleanField(required=False, label=_("Back up database"))
+    backup_media = forms.BooleanField(required=False, label=_("Back up media"))
+    interval = forms.BooleanField(required=False, label=_("Repeat at an interval"))
+    fixed = forms.BooleanField(required=False, label=_("Run at a daily time"))
+    access_token = forms.CharField(
         required=False,
-        label="Backup DB",
-        help_text=_("Enable to backup database to Google Drive"),
+        widget=forms.PasswordInput,
+        help_text=_("Leave blank to keep the saved access token."),
     )
-    backup_media = forms.BooleanField(
+    refresh_token = forms.CharField(
         required=False,
-        label="Backup Media",
-        help_text=_("Enable to backup all media files to Google Drive"),
-    )
-    interval = forms.BooleanField(
-        required=False,
-        help_text=_("Enable to automate the backup in a period of seconds."),
-    )
-    fixed = forms.BooleanField(
-        required=False, help_text=_("Enable to automate the backup in a fixed time.")
+        widget=forms.PasswordInput,
+        help_text=_("Leave blank to keep the saved refresh token."),
     )
 
     class Meta:
         model = GoogleDriveBackup
-        exclude = ["active"]
+        exclude = ["active", "next_run_at"]
+        widgets = {"oauth_credentials_file": forms.FileInput}
+        help_texts = {
+            "oauth_credentials_file": _(
+                "Upload a Google web application OAuth JSON file. Leave blank to keep the saved file."
+            )
+        }
 
     def as_p(self):
-        """
-        Render the form fields as HTML table rows with Bootstrap styling.
-        """
-        context = {"form": self}
-        table_html = render_to_string("common_form.html", context)
-        return table_html
+        return render_to_string("common_form.html", {"form": self})
 
     def clean(self):
-        cleaned_data = super().clean()
-        backup_db = cleaned_data.get("backup_db")
-        backup_media = cleaned_data.get("backup_media")
-        interval = cleaned_data.get("interval")
-        fixed = cleaned_data.get("fixed")
-        seconds = cleaned_data.get("seconds")
-        hour = cleaned_data.get("hour")
-        minute = cleaned_data.get("minute")
-        oauth_credentials_file = cleaned_data.get("oauth_credentials_file")
+        values = super().clean()
+        self._validate_credentials(values)
+        if not (values.get("backup_db") or values.get("backup_media")):
+            self.add_error(None, _("Select database, media, or both."))
 
-        # Get instance if updating
-        instance = self.instance if hasattr(self, "instance") else None
+        interval, fixed = values.get("interval"), values.get("fixed")
+        if bool(interval) == bool(fixed):
+            self.add_error(None, _("Choose either an interval or a daily time."))
+        elif interval:
+            if (values.get("seconds") or 0) <= 0:
+                self.add_error("seconds", _("Enter a positive interval in seconds."))
+        else:
+            hour, minute = values.get("hour"), values.get("minute")
+            if hour is None or not 0 <= hour <= 23:
+                self.add_error("hour", _("Enter an hour from 0 to 23."))
+            if minute is not None and not 0 <= minute <= 59:
+                self.add_error("minute", _("Enter a minute from 0 to 59."))
+            elif minute is None:
+                values["minute"] = 0
+        return values
 
-        # Only validate file if it's provided (new file upload) or if creating new instance
-        if oauth_credentials_file:
+    def _validate_credentials(self, values):
+        uploaded = self.files.get(self.add_prefix("oauth_credentials_file"))
+        if uploaded is None:
+            if not self.instance.oauth_credentials_file:
+                self.add_error(
+                    "oauth_credentials_file",
+                    _("Upload an OAuth credentials JSON file."),
+                )
+        else:
             try:
-                # Read file content from InMemoryUploadedFile
-                file_data = oauth_credentials_file.read()
-                file_name = oauth_credentials_file.name
-
-                # Always write to temp file for validation (because .path isn't supported)
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=".json", mode="w+b"
-                ) as tmp_file:
-                    tmp_file.write(file_data)
-                    tmp_file.flush()
-                    temp_path = tmp_file.name
-
-                # Validate OAuth credentials file format
-                import json
-
-                with open(temp_path, "r") as f:
-                    oauth_config = json.load(f)
-
-                # Check if it's a valid OAuth 2.0 web application credentials file
-                if "web" not in oauth_config:
-                    raise ValueError(
-                        "OAuth credentials file must contain 'web' key for web application type."
-                    )
-
-                if "client_id" not in oauth_config.get("web", {}):
-                    raise ValueError(
-                        "OAuth credentials file must contain 'client_id' in 'web' section."
-                    )
-
-                if "client_secret" not in oauth_config.get("web", {}):
-                    raise ValueError(
-                        "OAuth credentials file must contain 'client_secret' in 'web' section."
-                    )
-
-                # Clean up temp file
-                os.remove(temp_path)
-
-            except json.JSONDecodeError:
-                raise forms.ValidationError(
-                    _(
-                        "Please provide a valid OAuth credentials file (must be valid JSON)."
-                    )
+                config = json.load(uploaded)["web"]
+                if not all(
+                    isinstance(config.get(key), str) and config[key].strip()
+                    for key in ("client_id", "client_secret")
+                ):
+                    raise ValueError
+            except (AttributeError, KeyError, TypeError, ValueError):
+                self.add_error(
+                    "oauth_credentials_file",
+                    _("Upload a Google web application OAuth client JSON file."),
                 )
-            except Exception as e:
-                raise forms.ValidationError(
-                    f"Please provide a valid OAuth credentials file. Error: {str(e)}"
-                )
-        elif not instance or not instance.pk:
-            # If creating new instance and no file provided, raise error
-            raise forms.ValidationError(
-                _("Please provide a valid OAuth credentials file.")
-            )
-        if backup_db == False and backup_media == False:
-            raise forms.ValidationError(_("Please select any backup option."))
-        if interval == False and fixed == False:
-            raise forms.ValidationError(_("Please select any backup automate option."))
-        if interval == True and seconds == None:
-            raise ValidationError({"seconds": _("This field is required.")})
-        if fixed == True and hour == None:
-            raise ValidationError({"hour": _("This field is required.")})
-        if seconds:
-            if seconds < 0:
-                raise ValidationError(
-                    {"seconds": _("Negative value is not accepatable.")}
-                )
-        if hour:
-            if hour < 0 or hour > 24:
-                raise ValidationError({"hour": _("Enter a hour between 0 to 24.")})
-        if minute:
-            if minute < 0 or minute > 60:
-                raise ValidationError({"minute": _("Enter a minute between 0 to 60.")})
-        return cleaned_data
+            finally:
+                uploaded.seek(0)
+        for field in ("access_token", "refresh_token"):
+            if not values.get(field):
+                values[field] = getattr(self.instance, field)

@@ -1,67 +1,52 @@
 {% extends "settings.html" %}
-{% block settings %}
 {% load i18n %}
-{% if form.errors %}
-<!-- form errors  -->
+{% block settings %}
 <div class="oh-wrapper">
-    <div class="oh-alert-container">
-        {% for error in form.non_field_errors %}
-        <div class="oh-alert oh-alert--animated oh-alert--danger">
-            {{ error }}
+    {% if show %}
+        <div class="d-flex align-items-center gap-2 mb-3">
+            <span role="status">{% if active %}{% trans "Scheduled" %}{% else %}{% trans "Paused" %}{% endif %}</span>
+            {% if perms.horilla_backup.change_googledrivebackup %}
+                <form method="post" action="{% url 'gdrive_start_stop' %}">
+                    {% csrf_token %}
+                    {% if active %}
+                        <input type="hidden" name="action" value="stop">
+                        <button class="oh-btn oh-btn--danger" type="submit">{% trans "Pause" %}</button>
+                    {% else %}
+                        <input type="hidden" name="action" value="start">
+                        <button class="oh-btn oh-btn--success" type="submit">{% trans "Start" %}</button>
+                    {% endif %}
+                </form>
+            {% endif %}
+            {% if perms.horilla_backup.delete_googledrivebackup %}
+                <form method="post" action="{% url 'gdrive_delete' %}" onsubmit="return confirm('{% filter escapejs %}{% trans "Remove Google Drive backup settings?" %}{% endfilter %}')">
+                    {% csrf_token %}
+                    <button class="oh-btn oh-btn--danger" type="submit">{% trans "Remove settings" %}</button>
+                </form>
+            {% endif %}
         </div>
-        {% endfor %}
-    </div>
+    {% endif %}
+    <form method="post" action="{% url 'gdrive' %}" enctype="multipart/form-data">
+        {% csrf_token %}
+        {{ form.as_p }}
+    </form>
 </div>
-{% endif %}
-<form method="post" action="{% url 'gdrive' %}" enctype="multipart/form-data">
-    {% csrf_token %}
-    {{form.as_p}}
- </form>
 
- <script>
-    $(document).ready(function() {
-
-        $('.oh-payslip__header').append(`<div class="flex items-center gap-1">
-            {% if show %}
-            {% if active %}
-            <a class="oh-btn oh-btn--danger" href="{% url 'gdrive_start_stop' %}" title="Stop">Stop</a>
-            {% else %}
-            <a class="oh-btn oh-btn--success" href="{% url 'gdrive_start_stop' %}" title="Start">Start</a>
-            {% endif %}
-            <a class="oh-btn oh-btn--danger oh-btn--sq-sm" href="{% url 'gdrive_delete' %}" title="Remove">
-                <ion-icon name="trash-outline" role="img" class="md hydrated" aria-label="{% trans 'trash outline'|escapejs %}"></ion-icon>
-            </a>
-            {% endif %}
-        </div>`)
-        if (!$('#id_interval').is(':checked')) {
-            $('#id_seconds').parent().hide();
-        }
-        if (!$('#id_fixed').is(':checked')) {
-            $('#id_hour').parent().hide();``
-            $('#id_minute').parent().hide();
-        }
-        $('#id_interval').change(function() {
-            if ($(this).is(':checked')) {
-                $('#id_fixed4').prop('checked', false);
-                $('#id_hour').parent().hide();
-                $('#id_minute').parent().hide();
-                $('#id_seconds').parent().show();
-            } else {
-                $('#id_seconds').parent().hide();
-            }
-        });
-        $('#id_fixed').change(function() {
-            if ($(this).is(':checked')) {
-                $('#id_interval').prop('checked', false);
-                $('#id_seconds').parent().hide();
-                $('#id_hour').parent().show();
-                $('#id_minute').parent().show();
-            } else {
-                $('#id_hour').parent().hide();
-                $('#id_minute').parent().hide();
-            }
-        });
+<script>
+    const interval = document.getElementById("id_interval");
+    const fixed = document.getElementById("id_fixed");
+    function showScheduleFields() {
+        document.getElementById("id_seconds_parent_div").hidden = !interval.checked;
+        document.getElementById("id_hour_parent_div").hidden = !fixed.checked;
+        document.getElementById("id_minute_parent_div").hidden = !fixed.checked;
+    }
+    interval.addEventListener("change", () => {
+        if (interval.checked) fixed.checked = false;
+        showScheduleFields();
     });
+    fixed.addEventListener("change", () => {
+        if (fixed.checked) interval.checked = false;
+        showScheduleFields();
+    });
+    showScheduleFields();
 </script>
-
 {% endblock settings %}

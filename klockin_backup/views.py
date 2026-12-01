@@ -1,21 +1,17 @@
 from django.contrib import messages
-from django.db import connection
+from django.db import connection, transaction
+from django.http import HttpResponseBadRequest, HttpResponseForbidden
 from django.shortcuts import redirect, render
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.http import require_http_methods, require_POST
 
-from klockin.decorators import (
-    hx_request_required,
-    login_required,
-    manager_can_enter,
-    owner_can_enter,
-    permission_required,
-)
+from klockin.decorators import login_required, permission_required
 
-from .forms import *
-from .gdrive import *
-from .pgdump import *
-from .scheduler import *
-from .zip import *
+from .forms import GdriveBackupSetupForm
+from .models import GoogleDriveBackup
+from .scheduler import backup_is_configured, next_backup_time
+
 
 # @login_required
 # @permission_required("horilla_backup.add_localbackup")
@@ -97,101 +93,73 @@ from .zip import *
 
 
 @login_required
-@permission_required("horilla_backup.add_localbackup")
+@permission_required("horilla_backup.add_googledrivebackup")
+@require_http_methods(["GET", "POST"])
 def gdrive_setup(request):
-    """
-    function used to setup gdrive backup.
-
-    Parameters:
-    request (HttpRequest): The HTTP request object.
-
-    Returns:
-    GET : return gdrive backup setup template
-    POST : return gdrive backup update template
-    """
-    form = GdriveBackupSetupForm()
-    show = False
-    active = False
     if connection.vendor != "postgresql":
         return render(request, "backup/404.html")
-    if GoogleDriveBackup.objects.exists():
-        instance = GoogleDriveBackup.objects.first()
-        form = GdriveBackupSetupForm(instance=instance)
-        show = True
-        active = GoogleDriveBackup.objects.first().active
-        if request.method == "POST":
-            form = GdriveBackupSetupForm(request.POST, request.FILES, instance=instance)
-            if form.is_valid():
-                google_drive = form.save()
-                google_drive.active = False
-                google_drive.save()
-                stop_gdrive_backup_job()
-                messages.success(request, _("gdrive backup automation setup updated."))
-                return redirect("gdrive")
-        return render(
-            request,
-            "backup/gdrive_setup_form.html",
-            {"form": form, "show": show, "active": active},
-        )
 
-    if request.method == "POST":
-        form = GdriveBackupSetupForm(request.POST, request.FILES)
-        if form.is_valid():
-            form.save()
-            messages.success(request, _("gdrive backup automation setup Created."))
-            return redirect("gdrive")
+    config = GoogleDriveBackup.objects.first()
+    if request.method == "POST" and config and not request.user.has_perm(
+        "horilla_backup.change_googledrivebackup"
+    ):
+        return HttpResponseForbidden()
+    form = GdriveBackupSetupForm(
+        request.POST if request.method == "POST" else None,
+        request.FILES if request.method == "POST" else None,
+        instance=config,
+    )
+    if request.method == "POST" and form.is_valid():
+        backup = form.save(commit=False)
+        backup.active = False
+        backup.next_run_at = None
+        backup.save()
+        messages.success(request, _("Google Drive backup settings saved."))
+        return redirect("gdrive")
     return render(
         request,
         "backup/gdrive_setup_form.html",
-        {"form": form, "show": show, "active": active},
+        {"form": form, "show": config is not None, "active": config and config.active},
     )
 
 
 @login_required
-@permission_required("horilla_backup.change_localbackup")
+@permission_required("horilla_backup.change_googledrivebackup")
+@require_POST
 def gdrive_Backup_stop_or_start(request):
-    """
-    function used to stop or start gdrive backup.
-
-    Parameters:
-    request (HttpRequest): The HTTP request object.
-
-    Returns:
-    GET : return gdrive backup setup template
-    POST : return gdrive backup update template
-    """
-    if GoogleDriveBackup.objects.exists():
-        gdive_backup = GoogleDriveBackup.objects.first()
-        if gdive_backup.active == True:
-            gdive_backup.active = False
-            stop_gdrive_backup_job()
-            message = "Google Drive Backup Automation Stopped Successfully."
-        else:
-            gdive_backup.active = True
-            start_gdrive_backup_job()
-            message = "Google Drive Backup Automation Started Successfully."
-        gdive_backup.save()
-        messages.success(request, _(message))
+    action = request.POST.get("action")
+    if action not in ("start", "stop"):
+        return HttpResponseBadRequest()
+    with transaction.atomic():
+        config = GoogleDriveBackup.objects.select_for_update().first()
+        if config is None:
+            return redirect("gdrive")
+        active = action == "start"
+        if config.active == active:
+            return redirect("gdrive")
+        next_run = next_backup_time(config, timezone.now()) if active else None
+        if active and not (next_run and backup_is_configured(config)):
+            messages.error(
+                request,
+                _("Save a valid schedule and Google Drive credentials before starting."),
+            )
+            return redirect("gdrive")
+        GoogleDriveBackup.objects.filter(pk=config.pk).update(
+            active=active, next_run_at=next_run
+        )
+    messages.success(
+        request,
+        _("Google Drive backup is scheduled.") if active else _("Google Drive backup is paused."),
+    )
     return redirect("gdrive")
 
 
 @login_required
-@permission_required("horilla_backup.delete_localbackup")
+@permission_required("horilla_backup.delete_googledrivebackup")
+@require_POST
 def gdrive_Backup_delete(request):
-    """
-    function used to delete gdrive backup.
-
-        Parameters:
-    request (HttpRequest): The HTTP request object.
-
-    Returns:
-    GET : return gdrive backup setup template
-    """
-    if GoogleDriveBackup.objects.exists():
-        gdrive_backup = GoogleDriveBackup.objects.first()
-        gdrive_backup.delete()
-        stop_gdrive_backup_job()
-        messages.success(
-            request, _("Google Drive Backup Automation Removed Successfully.")
-        )
+    config = GoogleDriveBackup.objects.first()
+    if config is not None:
+        config.delete()
+        messages.success(request, _("Google Drive backup settings removed."))
     return redirect("gdrive")

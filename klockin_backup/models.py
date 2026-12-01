@@ -80,6 +80,7 @@ class GoogleDriveBackup(models.Model):
     hour = models.IntegerField(blank=True, null=True)
     minute = models.IntegerField(blank=True, null=True)
     active = models.BooleanField(default=False)
+    next_run_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     def save(self, *args, **kwargs):
         # Check if there's an existing instance

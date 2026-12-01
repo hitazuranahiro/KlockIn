@@ -1,24 +1,20 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from django.conf import settings
 from django.core.files.storage import default_storage
+from django.db import transaction
+from django.utils import timezone
+
+from klockin.scheduling import register_job
 
 from .gdrive import authenticate, upload_file
-
-# from klockin.settings import DBBACKUP_STORAGE_OPTIONS
 from .models import GoogleDriveBackup
 from .pgdump import dump_postgres_db
 from .zip import zip_folder, zip_uploaded_files
 
-# ponytail: still a per-process BackgroundScheduler, unlike the jobs moved to
-# klockin.scheduling. This one is reconfigured at runtime from views.py (an
-# admin editing the Google Drive backup config calls start/stop directly), so it
-# needs a mutable live scheduler rather than a static registry. It therefore
-# still runs one copy per gunicorn worker. Fix by moving job control behind the
-# DjangoJobStore -- run_scheduler owns execution, views only write config rows.
-scheduler = BackgroundScheduler()
 
 # def backup_database():
 #     folder_path = DBBACKUP_STORAGE_OPTIONS['location']
@@ -87,11 +83,31 @@ scheduler = BackgroundScheduler()
 #     start_backup_job()
 
 
-def google_drive_backup():
-    google_drive = GoogleDriveBackup.objects.first()
-    if google_drive is None or not (google_drive.backup_db or google_drive.backup_media):
-        return
+def backup_is_configured(backup):
+    return bool(
+        backup.oauth_credentials_file
+        and (backup.access_token or backup.refresh_token)
+        and (backup.backup_db or backup.backup_media)
+    )
 
+
+def next_backup_time(backup, now):
+    if bool(backup.interval) == bool(backup.fixed):
+        return None
+    if backup.interval and backup.seconds and backup.seconds > 0:
+        trigger = IntervalTrigger(seconds=backup.seconds, start_date=now)
+        return trigger.get_next_fire_time(now, now)
+    if backup.fixed and backup.hour is not None and 0 <= backup.hour <= 23:
+        minute = backup.minute or 0
+        if 0 <= minute <= 59:
+            trigger = CronTrigger(
+                hour=backup.hour, minute=minute, timezone=settings.TIME_ZONE
+            )
+            return trigger.get_next_fire_time(now, now)
+    return None
+
+
+def google_drive_backup(google_drive):
     credentials = authenticate(google_drive)
     folder_id = google_drive.gdrive_folder_id
     with TemporaryDirectory(prefix="klockin-drive-backup-") as directory:
@@ -116,57 +132,25 @@ def google_drive_backup():
             upload_file(output_file, credentials, folder_id)
 
 
-def start_gdrive_backup_job():
-    """
-    Start the backup job based on the LocalBackup configuration.
-    """
-    # Check if any Gdrive Backup object exists
-    if GoogleDriveBackup.objects.exists():
-        gdrive_backup = GoogleDriveBackup.objects.first()
-
-        # Remove existing job if it exists
-        try:
-            scheduler.remove_job("backup_job")
-        except:
-            pass
-        # Add new job based on Gdrive Backup configuration
-        if gdrive_backup.interval:
-            scheduler.add_job(
-                google_drive_backup,
-                "interval",
-                seconds=gdrive_backup.seconds,
-                id="gdrive_backup_job",
-            )
-        else:
-            scheduler.add_job(
-                google_drive_backup,
-                trigger="cron",
-                hour=gdrive_backup.hour,
-                minute=gdrive_backup.minute,
-                id="gdrive_backup_job",
-            )
-
-        # Start the scheduler if it's not already running
-        if not scheduler.running:
-            scheduler.start()
-
-    else:
-        stop_gdrive_backup_job()
+def run_due_gdrive_backup():
+    """Claim the due backup before making the external call in the worker."""
+    now = timezone.now()
+    with transaction.atomic():
+        config = GoogleDriveBackup.objects.select_for_update().filter(active=True).first()
+        if config is None or (config.next_run_at and config.next_run_at > now):
+            return
+        next_run = (
+            next_backup_time(config, now) if backup_is_configured(config) else None
+        )
+        changes = {"next_run_at": next_run}
+        if next_run is None:
+            changes["active"] = False
+        GoogleDriveBackup.objects.filter(pk=config.pk).update(**changes)
+        if config.next_run_at is None or next_run is None:
+            return
+    google_drive_backup(config)
 
 
-def stop_gdrive_backup_job():
-    """
-    Stop the backup job if it exists.
-    """
-    try:
-        scheduler.remove_job("gdrive_backup_job")
-    except:
-        pass
-
-
-# def restart_gdrive_backup_job():
-#     """
-#     Restart the backup job by stopping it and starting it again.
-#     """
-#     stop_gdrive_backup_job()
-#     start_gdrive_backup_job()
+register_job(
+    run_due_gdrive_backup, "interval", job_id="google_drive_backup_poll", seconds=1
+)
