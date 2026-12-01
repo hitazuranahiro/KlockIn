@@ -201,15 +201,21 @@ class CtcDownTests(Fixture):
         """
         self.build()
         gross_up, _ctc_down = self.contracts_by_mode()
-        payslip = Payslip.objects.get(employee_id=gross_up[0].employee_id)
+        # The demo includes attendance conflicts that deliberately block generation.
+        payslips = list(
+            Payslip.objects.filter(
+                employee_id__in=[contract.employee_id_id for contract in gross_up]
+            )
+        )
+        self.assertTrue(payslips, "The demo must generate Gross Up payslips.")
 
-        titles = [a["title"] for a in payslip.pay_head_data["allowances"]]
-        self.assertNotIn("Flexible Benefits (Balance)", titles)
-        self.assertNotIn("Basic Pay", titles)
-        # Exactly one: the real Gross Up HRA. A duplicate, zero-valued one from
-        # the CTC Down component reaching this contract too would still pass
-        # a bare assertIn.
-        self.assertEqual(titles.count("House Rent Allowance"), 1)
+        for payslip in payslips:
+            with self.subTest(payslip=payslip.pk):
+                titles = [a["title"] for a in payslip.pay_head_data["allowances"]]
+                self.assertNotIn("Flexible Benefits (Balance)", titles)
+                self.assertNotIn("Basic Pay", titles)
+                # Check for a duplicate HRA from the CTC Down structure.
+                self.assertEqual(titles.count("House Rent Allowance"), 1)
 
 
 class ItProducesAWorkingDemoTests(Fixture):
