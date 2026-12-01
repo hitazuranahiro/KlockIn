@@ -1,4 +1,5 @@
 import io
+from unittest.mock import patch
 
 import pandas as pd
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -11,7 +12,7 @@ from klockin.testkit import make_company, make_employee, make_user
 from master_import.datasets import get_dataset
 from master_import.datasets.base import Context
 from master_import.models import ImportJob
-from master_import.parsing import apply_mapping, suggest_mapping
+from master_import.parsing import UploadError, apply_mapping, read_upload, suggest_mapping
 
 EMPLOYEES = get_dataset("employees")
 
@@ -48,6 +49,25 @@ class ParsingTests(TestCase):
         self.assertEqual(mapping["Department"], "Dept")
         self.assertEqual(mapping["Date Joining"], "Start Date")
         self.assertEqual(mapping["Account Number"], "A/C No")
+
+    def test_csv_preserves_literal_values_and_leading_zeroes(self):
+        upload = SimpleUploadedFile(
+            "people.csv", b"Code,Address,Account,Empty\nNA,NULL,00123,\n"
+        )
+        frame = read_upload(upload)
+        self.assertEqual(
+            frame.iloc[0].tolist(), ["NA", "NULL", "00123", None]
+        )
+
+    def test_duplicate_headers_are_rejected_before_the_reader_renames_them(self):
+        uploads = [
+            SimpleUploadedFile("people.csv", b"Badge ID,Badge ID\n001,002\n"),
+            sheet([["001", "002"]], columns=["Badge ID", "badge-id"]),
+        ]
+        for upload in uploads:
+            with self.subTest(filename=upload.name):
+                with self.assertRaisesRegex(UploadError, r"Columns 1 and 2"):
+                    read_upload(upload)
 
     def test_a_column_is_matched_to_one_field_only(self):
         mapping = suggest_mapping(["Name"], EMPLOYEES.fields)
@@ -326,6 +346,53 @@ class WizardTests(TestCase):
         self.assertEqual(job.summary["imported"], 1)
         self.assertEqual(job.summary["error_count"], 1)
         self.assertEqual(job.summary["counts"]["companies"], 1)
+
+    def test_switching_company_requires_resuming_in_the_upload_scope(self):
+        original = make_company("Import Company")
+        other = make_company("Other Company")
+        session = self.client.session
+        session["selected_company"] = str(original.pk)
+        session.save()
+        self.upload([{**GOOD, "Entity": ""}])
+        job = ImportJob.objects.get()
+        self.assertEqual(job.company_id, original)
+        self.match(job)
+        session["selected_company"] = str(other.pk)
+        session.save()
+
+        for action in ("master-import-check", "master-import-run"):
+            response = self.client.post(reverse(action, args=[job.pk]))
+            self.assertEqual(response.status_code, 404)
+        self.assertFalse(Employee.objects.entire().filter(badge_id="E-1").exists())
+
+        session["selected_company"] = str(original.pk)
+        session.save()
+        self.client.post(reverse("master-import-run", args=[job.pk]))
+        created = Employee.objects.entire().get(badge_id="E-1")
+        self.assertEqual(created.employee_work_info.company_id, original)
+
+    def test_artifact_failure_rolls_back_data_and_preserves_upload_for_retry(self):
+        self.upload([GOOD, {**GOOD, "Employee ID": "E-2", "Work Email": "bad"}])
+        job = ImportJob.objects.get()
+        self.match(job)
+        url = reverse("master-import-run", args=[job.pk])
+
+        with patch("master_import.views._error_workbook", side_effect=OSError("test")):
+            response = self.client.post(url)
+        self.assertEqual(response.status_code, 302)
+        job.refresh_from_db()
+        self.assertEqual(job.status, ImportJob.FAILED)
+        self.assertTrue(job.file.storage.exists(job.file.name))
+        self.assertFalse(Employee.objects.entire().filter(badge_id="E-1").exists())
+
+        with self.captureOnCommitCallbacks(execute=True):
+            first = self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            retry = self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(first.json(), retry.json())
+        job.refresh_from_db()
+        self.assertEqual(job.status, ImportJob.DONE)
+        self.assertFalse(job.file)
+        self.assertEqual(Employee.objects.entire().filter(badge_id="E-1").count(), 1)
 
     def skip(self, job, **rows):
         return self.client.post(

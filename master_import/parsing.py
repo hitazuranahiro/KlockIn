@@ -3,7 +3,6 @@
 import re
 from difflib import get_close_matches
 
-import numpy as np
 import pandas as pd
 
 ALLOWED_EXTENSIONS = (".csv", ".xlsx", ".xls")
@@ -25,16 +24,33 @@ def read_upload(file):
         file.seek(0)
         # As text, so an account number 000123 or a phone 0123 keeps its leading zeros.
         reader = pd.read_csv if name.endswith(".csv") else pd.read_excel
-        frame = reader(file, dtype=str)
+        raw = reader(file, header=None, dtype=str, keep_default_na=False)
     except Exception as exc:  # noqa: BLE001 - reported to the user
         raise UploadError(f"The file could not be read: {exc}") from exc
-    frame = frame.dropna(how="all")
-    frame.columns = [str(c).strip() for c in frame.columns]
-    # A trailing unnamed column from a spreadsheet is noise, not data.
-    frame = frame.loc[:, [not c.startswith("Unnamed:") for c in frame.columns]]
-    if frame.empty or not len(frame.columns):
+    if raw.empty:
         raise UploadError("The file has no records.")
-    return frame.astype(object).replace({np.nan: None})
+
+    columns = {}
+    positions = {}
+    for position, value in enumerate(raw.iloc[0], start=1):
+        label = "" if pd.isna(value) else str(value).strip()
+        if not label:
+            continue
+        key = normalise(label) or label.casefold()
+        if key in positions:
+            raise UploadError(
+                f"Columns {positions[key]} and {position} have the same header: {label}."
+            )
+        positions[key] = position
+        columns[position - 1] = label
+
+    frame = raw.iloc[1:, list(columns)].copy()
+    frame.columns = list(columns.values())
+    frame = frame.mask(frame.eq("")).dropna(how="all").astype(object)
+    if frame.empty:
+        raise UploadError("The file has no records.")
+    return frame.where(frame.notna(), None)
+
 
 
 def normalise(text):

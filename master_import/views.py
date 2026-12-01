@@ -7,7 +7,9 @@ import re
 
 import pandas as pd
 from django.contrib import messages
+from django.core.cache import cache
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -55,8 +57,9 @@ def _can_update(request, dataset):
     )
 
 
-def _job_for(request, job_id):
-    job = get_object_or_404(ImportJob, pk=job_id)
+def _job_for(request, job_id, *, lock=False):
+    jobs = ImportJob.objects.select_for_update() if lock else ImportJob.objects.all()
+    job = get_object_or_404(jobs, pk=job_id)
     if not (request.user.is_superuser or job.created_by_id == request.user.pk):
         raise Http404
     dataset = get_dataset(job.dataset)
@@ -64,11 +67,21 @@ def _job_for(request, job_id):
         raise Http404
     if job.mode in ("update", "both") and not _can_update(request, dataset):
         raise Http404
+    if job.status != ImportJob.DONE:
+        company = get_session_company(request)
+        if job.company_id_id != getattr(company, "pk", None):
+            raise Http404(
+                _("Switch back to the company selected when this file was uploaded.")
+            )
     return job, dataset
 
 
-def _context(request):
-    return Context(user=request.user, company=get_session_company(request))
+def _context(request, job):
+    return Context(user=request.user, company=job.company_id)
+
+
+def _run_progress_key(job_id):
+    return f"master-import:run-progress:{job_id}"
 
 
 def _frame(job):
@@ -210,8 +223,9 @@ def _xlsx_response(frame, filename):
 
 # ---------------------------------------------------------------- step 2
 @login_required
+@transaction.atomic
 def map_columns(request, job_id):
-    job, dataset = _job_for(request, job_id)
+    job, dataset = _job_for(request, job_id, lock=request.method == "POST")
     if job.status == ImportJob.DONE:
         return redirect("master-import-done", job_id=job.pk)
     try:
@@ -446,9 +460,10 @@ def review(request, job_id):
 
 
 @login_required
+@transaction.atomic
 def save_edits(request, job_id):
     """Keep corrections made on the review page; the next check applies them."""
-    job, dataset = _job_for(request, job_id)
+    job, dataset = _job_for(request, job_id, lock=request.method == "POST")
     if request.method != "POST" or job.status == ImportJob.DONE:
         raise Http404
     try:
@@ -497,7 +512,7 @@ def check(request, job_id):
             last["value"] = percent
             ImportJob.objects.filter(pk=job.pk).update(check_progress=min(percent, 100))
 
-    review = _review(job, dataset, frame, _context(request), progress=report)
+    review = _review(job, dataset, frame, _context(request, job), progress=report)
     ImportJob.objects.filter(pk=job.pk).update(check_progress=100)
     return JsonResponse(
         {
@@ -515,53 +530,62 @@ def check(request, job_id):
 @login_required
 def check_progress(request, job_id):
     job, _dataset = _job_for(request, job_id)
-    return JsonResponse({"percent": job.check_progress})
+    percent = (
+        100
+        if job.status == ImportJob.DONE
+        else cache.get(_run_progress_key(job.pk), job.check_progress)
+    )
+    return JsonResponse({"percent": percent})
 
 
 # ---------------------------------------------------------------- step 3
 @login_required
+@transaction.atomic
 def run(request, job_id):
-    job, dataset = _job_for(request, job_id)
-    if request.method != "POST" or job.status == ImportJob.DONE:
-        return redirect(
-            (
-                "master-import-done"
-                if job.status == ImportJob.DONE
-                else "master-import-review"
-            ),
-            job_id=job.pk,
-        )
-    ctx = _context(request)
+    job, dataset = _job_for(request, job_id, lock=request.method == "POST")
     ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
     done_url = reverse("master-import-done", args=[job.pk])
 
     def finish():
-        return (
-            JsonResponse({"ok": True, "url": done_url}) if ajax else redirect(done_url)
-        )
+        return JsonResponse({"ok": True, "url": done_url}) if ajax else redirect(done_url)
 
-    ImportJob.objects.filter(pk=job.pk).update(check_progress=0)
+    if job.status == ImportJob.DONE:
+        return finish()
+    if request.method != "POST" or job.status == ImportJob.UPLOADED:
+        return redirect("master-import-review", job_id=job.pk)
+
+    progress_key = _run_progress_key(job.pk)
+    cache.set(progress_key, 0, timeout=600)
 
     def report(percent):
-        ImportJob.objects.filter(pk=job.pk).update(check_progress=min(percent, 100))
+        cache.set(progress_key, min(percent, 100), timeout=600)
 
     try:
-        frame = _frame(job)
-        rows, skipped, checked = _split(job, dataset, frame, ctx)
-        counts = (
-            dataset.commit(checked.valid, ctx, mode=job.mode, progress=report)
-            if checked.valid
-            else {}
-        )
+        # Commit the dataset and its marker together. The row lock makes a retry
+        # or a second confirmation wait for the first attempt's result.
+        with transaction.atomic():
+            _apply_import(job, dataset, _context(request, job), report)
     except Exception as exc:  # noqa: BLE001 - recorded on the job, shown to the user
         logger.exception("Master import %s failed", job.pk)
         job.status = ImportJob.FAILED
         job.summary = {"failure": f"{type(exc).__name__}: {exc}"}
         job.finished_at = timezone.now()
-        job.save()
+        job.check_progress = 0
+        job.save(update_fields=["status", "summary", "finished_at", "check_progress"])
         messages.error(request, _("The import failed and nothing was saved."))
-        return finish()
+    finally:
+        transaction.on_commit(lambda: cache.delete(progress_key), robust=True)
+    return finish()
 
+
+def _apply_import(job, dataset, context, report):
+    frame = _frame(job)
+    rows, skipped, checked = _split(job, dataset, frame, context)
+    counts = (
+        dataset.commit(checked.valid, context, mode=job.mode, progress=report)
+        if checked.valid
+        else {}
+    )
     job.summary = {
         "total": len(rows),
         "mode": job.mode,
@@ -583,9 +607,9 @@ def run(request, job_id):
         )
     job.status = ImportJob.DONE
     job.finished_at = timezone.now()
-    _forget(job, dataset)
+    job.check_progress = 100
+    _forget(job)
     job.save()
-    return finish()
 
 
 MASK = "********"
@@ -617,11 +641,13 @@ def _error_workbook(errors, dataset):
     return _xlsx_bytes(frame)
 
 
-def _forget(job, dataset):
+def _forget(job):
     """Once an import is done its file, corrections and any passwords are not kept."""
     job.edits = {}
     if job.file:
-        job.file.delete(save=False)
+        storage, name = job.file.storage, job.file.name
+        transaction.on_commit(lambda: storage.delete(name), robust=True)
+        job.file = ""
 
 
 @login_required
@@ -645,7 +671,7 @@ def download_records(request, job_id, kind):
     job, dataset = _job_for(request, job_id)
     if kind not in ("valid", "errors", "skipped") or not job.mapping or not job.file:
         raise Http404
-    rows, skipped, checked = _split(job, dataset, _frame(job), _context(request))
+    rows, skipped, checked = _split(job, dataset, _frame(job), _context(request, job))
     keys = [f.key for f in dataset.fields]
     if kind == "errors":
         frame = (
