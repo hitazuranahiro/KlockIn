@@ -32,7 +32,7 @@
           {% endif %}
           {% if perms.project.change_project or perms.project.add_projectstage or request.user|is_project_manager_or_member:project %}
             <div class="oh-btn-group">
-              {% if perms.project.add_project %}
+              {% if perms.project.change_project or request.user|is_project_manager:project %}
               <a
                 onclick="event.preventDefault();event.stopPropagation()"
                 data-toggle="oh-modal-toggle"

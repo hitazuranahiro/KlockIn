@@ -16,7 +16,7 @@ from django.views.generic import ListView
 from base.methods import has_export_access
 from base.models import Company
 from employee.models import Employee
-from klockin_views.cbv_methods import login_required
+from klockin_views.cbv_methods import AddOrChangePermissionMixin, login_required
 from klockin_views.generic.cbv.views import (
     HorillaCardView,
     HorillaFormView,
@@ -316,23 +316,25 @@ class ProjectsList(HorillaListView):
 
 
 @method_decorator(login_required, name="dispatch")
-# @method_decorator(permission_required("project.add_project"), name="dispatch")
-class ProjectFormView(HorillaFormView):
+class ProjectFormView(AddOrChangePermissionMixin, HorillaFormView):
     """
     form view for create project
     """
 
     model = Project
+    add_perm = "project.add_project"
+    change_perm = "project.change_project"
     form_class = ProjectForm
     template_name = "cbv/projects/project_form.html"
     new_display_title = _("Create") + " " + model._meta.verbose_name
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        user = self.request.user
-
-        if not user.is_superuser and not user.has_perm("project.add_project"):
-            self.template_name = "decorator_404.html"
+    def get_required_permission(self):
+        project_id = self.kwargs.get("pk")
+        employee = getattr(self.request.user, "employee_get", None)
+        if project_id and employee:
+            if Project.objects.filter(pk=project_id, managers=employee).exists():
+                return None
+        return super().get_required_permission()
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
