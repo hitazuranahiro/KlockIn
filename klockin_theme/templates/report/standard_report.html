@@ -150,7 +150,16 @@
         .sr-charts { grid-template-columns: 1fr; }
     }
     @media (max-width: 520px) {
-        .sr-filter-panel { width: 90vw; }
+        .sr-filter-panel {
+            position: fixed;
+            top: 5rem;
+            bottom: auto;
+            left: 1rem;
+            right: 1rem;
+            width: auto;
+            max-height: calc(100dvh - 7rem);
+            overflow: auto;
+        }
         .sr-filter-grid { grid-template-columns: 1fr; }
         .sr-kpi-grid { grid-template-columns: 1fr 1fr; }
         .sr-preset-row { grid-template-columns: 1fr; }
@@ -223,10 +232,10 @@
     </div>
     <div class="oh-main__titlebar oh-main__titlebar--right">
         <div class="relative dropdown-wrapper">
-            <span id="sr-filter-toggle" class="px-5 py-2 h-full bg-[white] rounded-md text-xs flex items-center gap-2 border border-primary-500 hover:border-primary-600 transition duration-300 cursor-pointer">
+            <button type="button" id="sr-filter-toggle" aria-controls="sr-filters" class="px-5 py-2 h-full bg-[white] rounded-md text-xs flex items-center gap-2 border border-primary-500 hover:border-primary-600 transition duration-300 cursor-pointer">
                 <ion-icon name="filter"></ion-icon>{% trans "Filter" %}
-            </span>
-            <div class="oh-filter-dropdown dropdown-content absolute z-10 bg-white rounded-lg [box-shadow:0px_0px_20px_0px_rgb(0_0_0_/_8%)] min-w-[400px] p-3 right-0 sr-filter-panel" id="sr-filters">
+            </button>
+            <div class="oh-filter-dropdown dropdown-content absolute z-10 bg-white rounded-lg [box-shadow:0px_0px_20px_0px_rgb(0_0_0_/_8%)] p-3 right-0 sr-filter-panel" id="sr-filters">
                 <div class="sr-preset-row">
                     <div class="sr-field">
                         <label class="oh-label" for="sr-saved-preset">{% trans "Saved filters" %}</label>
@@ -319,14 +328,14 @@
             <div class="dropdown-content absolute z-10 bg-white rounded-lg [box-shadow:0px_0px_20px_0px_rgb(0_0_0_/_8%)] min-w-[180px] py-2 right-0">
                 <ul class="text-sm">
                     <li>
-                        <a class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full cursor-pointer" id="sr-favorite" aria-pressed="{% if is_favorite %}true{% else %}false{% endif %}">
+                        <button type="button" class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full text-left cursor-pointer" id="sr-favorite" aria-pressed="{% if is_favorite %}true{% else %}false{% endif %}">
                             <span id="sr-favorite-icon">{% if is_favorite %}★{% else %}☆{% endif %}</span>
                             <span id="sr-favorite-label">{% if is_favorite %}{% trans "Favorited" %}{% else %}{% trans "Favorite" %}{% endif %}</span>
-                        </a>
+                        </button>
                     </li>
                     {% if can_subscribe %}
                     <li>
-                        <a class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full cursor-pointer" id="sr-subscribe">{% trans "Subscribe" %}</a>
+                        <button type="button" class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full text-left cursor-pointer" id="sr-subscribe">{% trans "Subscribe" %}</button>
                     </li>
                     {% endif %}
                     {% if explorer_url %}
@@ -336,13 +345,13 @@
                     {% endif %}
                     {% if can_export %}
                     <li>
-                        <a class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full cursor-pointer" id="sr-export-csv">{% trans "Export CSV" %}</a>
+                        <button type="button" class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full text-left cursor-pointer" id="sr-export-csv">{% trans "Export CSV" %}</button>
                     </li>
                     <li>
-                        <a class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full cursor-pointer" id="sr-export-pdf">{% trans "Export PDF" %}</a>
+                        <button type="button" class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full text-left cursor-pointer" id="sr-export-pdf">{% trans "Export PDF" %}</button>
                     </li>
                     <li>
-                        <a class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full cursor-pointer" id="sr-export-xlsx">{% trans "Export Excel" %}</a>
+                        <button type="button" class="px-4 py-1.5 hover:text-primary-600 transition duration-300 text-xs gap-4 items-center flex w-full text-left cursor-pointer" id="sr-export-xlsx">{% trans "Export Excel" %}</button>
                     </li>
                     {% endif %}
                 </ul>
