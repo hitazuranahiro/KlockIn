@@ -157,38 +157,21 @@ class OrderedTagSchemaGenerator(OpenAPISchemaGenerator):
     def get_schema(self, request=None, public=False):
         schema = super().get_schema(request=request, public=public)
 
-        # Collect all tag names used in operations and auto-tag if needed
         tag_names = set()
         for path, path_item in schema.paths.items():
-            # Extract module name from path (e.g., '/api/auth/login/' -> 'auth')
-            path_parts = [p for p in path.split("/") if p]
-            module_name = None
-            if len(path_parts) > 1 and path_parts[0] == "api":
-                module_name = path_parts[1] if len(path_parts) > 1 else None
+            parts = [part for part in path.split("/") if part]
+            if parts[:1] == ["api"]:
+                parts = parts[1:]
+            if parts[:1] == ["v1"]:
+                parts = parts[1:]
+            for _, operation in path_item.operations:
+                tags = operation.get("tags")
+                if not tags and parts:
+                    tags = [parts[0]]
+                    operation.tags = tags
+                tag_names.update(tag for tag in tags or [] if tag)
 
-            for method_name in (
-                "get",
-                "put",
-                "post",
-                "delete",
-                "options",
-                "head",
-                "patch",
-                "trace",
-            ):
-                operation = getattr(path_item, method_name, None)
-                if operation:
-                    # Auto-tag if no tags are specified
-                    if not getattr(operation, "tags", None) and module_name:
-                        operation.tags = [module_name]
-                        tag_names.add(module_name)
-                    elif getattr(operation, "tags", None):
-                        for t in operation.tags:
-                            if t:
-                                tag_names.add(t)
-
-        # Desired order: 'auth' first, then others alphabetically
-        ordered_names = ["auth"] + sorted([t for t in tag_names if t != "auth"])
+        ordered_names = ["auth"] + sorted(tag_names - {"auth"})
 
         # Build top-level tags list in the specified order
         schema.tags = [{"name": name} for name in ordered_names]

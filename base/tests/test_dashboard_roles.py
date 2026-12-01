@@ -149,7 +149,7 @@ class ModernDashboardFetchInventoryTests(TestCase):
 
     def test_dashboard_fetches_only_current_chart_endpoints(self):
         self.client.force_login(self.user)
-        response = self.client.get(reverse("home-page"), follow=True)
+        response = self.client.get(reverse("dashboard"), {"view": "analytics"})
         self.assertEqual(response.status_code, 200)
 
         # Every URL the page's scripts fetch must resolve to a live view. A
