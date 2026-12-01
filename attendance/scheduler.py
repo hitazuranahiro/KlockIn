@@ -1,6 +1,7 @@
 import datetime
 from datetime import timedelta
 
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from base.backends import logger
@@ -8,58 +9,50 @@ from klockin.scheduling import register_job
 
 
 def auto_punch_out():
-    from attendance.methods.utils import Request
     from attendance.models import Attendance, AttendanceActivity
-    from attendance.views.clock_in_out import clock_out
+    from attendance.views.clock_in_out import scheduled_clock_out
     from base.models import EmployeeShiftSchedule
 
     automatic_check_out_shifts = EmployeeShiftSchedule.objects.filter(
-        is_auto_punch_out_enabled=True
+        is_auto_punch_out_enabled=True, auto_punch_out_time__isnull=False
     )
+    now = timezone.now()
+    today = timezone.localdate(now)
 
     for shift_schedule in automatic_check_out_shifts:
-        activities = AttendanceActivity.objects.filter(
+        open_activities = AttendanceActivity.objects.filter(
+            employee_id=OuterRef("employee_id"),
+            attendance_date=OuterRef("attendance_date"),
             shift_day=shift_schedule.day,
-            clock_out_date=None,
-            clock_out=None,
-        ).order_by("-created_at")
-
-        for activity in activities:
-            attendance = Attendance.objects.filter(
-                employee_id=activity.employee_id,
-                attendance_clock_out=None,
-                attendance_clock_out_date=None,
-                shift_id=shift_schedule.shift_id,
-                attendance_day=shift_schedule.day,
-                attendance_date=activity.attendance_date,
-            ).first()
-
-            if attendance:
-                date = activity.attendance_date
-                if (
-                    shift_schedule.is_night_shift
-                    and shift_schedule.start_time
-                    and shift_schedule.end_time
-                    and shift_schedule.start_time > shift_schedule.end_time
-                ):
-                    date += timedelta(days=1)
-
-                combined_datetime = timezone.make_aware(
-                    datetime.datetime.combine(date, shift_schedule.auto_punch_out_time)
-                )
-
-                if combined_datetime < timezone.now():
-                    try:
-                        clock_out(
-                            Request(
-                                user=attendance.employee_id.employee_user_id,
-                                date=date,
-                                time=shift_schedule.auto_punch_out_time,
-                                datetime=combined_datetime,
-                            )
-                        )
-                    except Exception as e:
-                        logger.error(f"auto_punch_out error: {e}")
+            clock_out_date__isnull=True,
+            clock_out__isnull=True,
+        )
+        candidates = Attendance.objects.filter(
+            Exists(open_activities),
+            employee_id__isnull=False,
+            attendance_clock_out__isnull=True,
+            attendance_clock_out_date__isnull=True,
+            shift_id=shift_schedule.shift_id_id,
+            attendance_day=shift_schedule.day_id,
+            attendance_date__lte=today,
+        )
+        overnight = (
+            shift_schedule.start_time is not None
+            and shift_schedule.end_time is not None
+            and shift_schedule.start_time > shift_schedule.end_time
+        )
+        for attendance in candidates.iterator():
+            checkout_date = attendance.attendance_date
+            if overnight:
+                checkout_date += timedelta(days=1)
+            checkout_at = timezone.make_aware(
+                datetime.datetime.combine(checkout_date, shift_schedule.auto_punch_out_time)
+            )
+            if checkout_at <= now:
+                try:
+                    scheduled_clock_out(attendance, checkout_at)
+                except Exception:
+                    logger.exception("Automatic checkout failed for attendance_id=%s", attendance.pk)
 
 
 def create_work_record():

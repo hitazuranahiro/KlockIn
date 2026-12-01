@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 PAIRED = "paired"
 FIRST_LAST = "first_last"
+AUTOMATIC_CHECKOUT_REASON = "KlockIN automatic checkout"
 ATTENDANCE_MODES = [(PAIRED, "Paired Time In/Out"), (FIRST_LAST, "First In / Last Out")]
 
 

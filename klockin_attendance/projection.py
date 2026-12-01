@@ -1,5 +1,6 @@
 """Apply mobile punches to their employee's dated attendance record."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -15,13 +16,22 @@ from employee.models import EmployeeWorkInformation
 
 from .breaks import close_attendance_break, tracked_break_ranges
 from .models import AttendancePolicy, AttendancePunch, MobileDayPolicy
-from .policies import duration_totals
+from .policies import AUTOMATIC_CHECKOUT_REASON, duration_totals
 from .workday import WEEKDAYS, shift_schedules, workday_bounds, workday_date
 
 
-def _pairs(punches):
+@dataclass(frozen=True)
+class _ScheduledEnd:
+    punched_at: datetime
+
+
+def _pairs(punches, scheduled_ends):
     opened = None
     for punch in punches:
+        scheduled = scheduled_ends.get(opened.activity_id) if opened is not None else None
+        if scheduled is not None and scheduled < punch.punched_at:
+            yield opened, _ScheduledEnd(scheduled)
+            opened = None
         if punch.punch_type == AttendancePunch.PunchType.CLOCK_IN:
             if opened is None:
                 opened = punch
@@ -29,7 +39,8 @@ def _pairs(punches):
             yield opened, punch
             opened = None
     if opened is not None:
-        yield opened, None
+        scheduled = scheduled_ends.get(opened.activity_id)
+        yield opened, _ScheduledEnd(scheduled) if scheduled is not None else None
 
 
 def attendance_has_manual_history(daily):
@@ -42,7 +53,7 @@ def attendance_has_manual_history(daily):
     )
 
 
-def activity_links_match(activities, linked):
+def _activity_link_state(activities, linked):
     opened = set()
     closed = set()
     for event in linked:
@@ -50,9 +61,34 @@ def activity_links_match(activities, linked):
             opened.add(event.activity_id)
         else:
             closed.add(event.activity_id)
-    return opened == set(activities) and closed == {
+    closed_activity_ids = {
         pk for pk, activity in activities.items() if activity.clock_out is not None
     }
+    if opened != set(activities) or closed - closed_activity_ids:
+        return False, {}
+
+    # Automatic checkout has no employee device, location, or selfie. Match
+    # its timestamp against the activity audit entry rather than inventing evidence.
+    candidates = {
+        pk: activities[pk].out_datetime for pk in closed_activity_ids - closed
+        if activities[pk].out_datetime is not None
+    }
+    scheduled_ends = {}
+    if candidates:
+        saved = AttendanceActivity.history.filter(
+            id__in=candidates,
+            history_change_reason=AUTOMATIC_CHECKOUT_REASON,
+            out_datetime__in=candidates.values(),
+        ).values_list("id", "out_datetime")
+        scheduled_ends = {
+            pk: checkout for pk, checkout in saved if candidates[pk] == checkout
+        }
+    return closed | scheduled_ends.keys() == closed_activity_ids, scheduled_ends
+
+
+def activity_links_match(activities, linked):
+    matches, _ = _activity_link_state(activities, linked)
+    return matches
 
 
 def _summary(activities, policy, zone, attendance):
@@ -187,7 +223,11 @@ def project_punch(punch):
         if is_approved_missed_checkin(daily, activity):
             return _close_approved_missed_checkin(punch, daily, activity, local_zone, shift_start, shift_end)
 
-    pairs = list(_pairs(punches))
+    links_match, scheduled_ends = _activity_link_state(
+        activities,
+        (event for event in punches if daily and event.attendance_id == daily.pk and event.activity_id),
+    )
+    pairs = list(_pairs(punches, scheduled_ends))
     if not pairs:
         return None
 
@@ -198,10 +238,7 @@ def project_punch(punch):
         if (
             not activities
             or daily.klockin_punches.filter(projectable=False).exists()
-            or not activity_links_match(
-                activities,
-                (event for event in punches if event.attendance_id == daily.pk and event.activity_id),
-            )
+            or not links_match
             or attendance_has_manual_history(daily)
             or any(row.in_datetime is None for row in activities.values())
             or any(
@@ -247,7 +284,7 @@ def project_punch(punch):
             activity.save()
         projected_activities.append(activity)
         links[clock_in.pk] = activity.pk
-        if clock_out is not None:
+        if isinstance(clock_out, AttendancePunch):
             links[clock_out.pk] = activity.pk
 
     if daily.pk and all(row.out_datetime is not None for row in projected_activities):

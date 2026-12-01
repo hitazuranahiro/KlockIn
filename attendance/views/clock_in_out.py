@@ -269,7 +269,8 @@ def clock_in(request):
     return HorillaRedirect(request)
 
 def clock_out_attendance_and_activity(
-    employee, date_today, now, out_datetime=None, *, attendance_date=None
+    employee, date_today, now, out_datetime=None, *, attendance_date=None,
+    attendance_activity=None,
 ):
     """
     Clock out the attendance and activity
@@ -284,12 +285,10 @@ def clock_out_attendance_and_activity(
     ).order_by("attendance_date", "id")
     if attendance_date is not None:
         attendance_activities = attendance_activities.filter(attendance_date=attendance_date)
-    attendance_activity = None  # Initialize attendance_activity
+    if attendance_activity is None:
+        attendance_activity = attendance_activities.filter(clock_out__isnull=True).last()
 
-    if attendance_activities.filter(clock_out__isnull=True).exists():
-        attendance_activity = attendance_activities.filter(
-            clock_out__isnull=True
-        ).last()
+    if attendance_activity is not None:
         attendance = Attendance.objects.filter(
             employee_id=employee, attendance_date=attendance_activity.attendance_date
         ).order_by("-id").first()
@@ -340,6 +339,49 @@ def clock_out_attendance_and_activity(
 
     logger.error("No attendance clock in activity found that needs clocking out.")
     return
+
+
+@transaction.atomic
+def scheduled_clock_out(candidate, checkout_at):
+    """Close a due workday under the employee lock used by incoming punches."""
+    from klockin_attendance.policies import AUTOMATIC_CHECKOUT_REASON
+
+    employee = Employee._base_manager.select_for_update(of=("self",)).get(
+        pk=candidate.employee_id_id
+    )
+    attendance = Attendance.objects.select_for_update(of=("self",)).filter(
+        pk=candidate.pk,
+        employee_id=employee,
+        attendance_date=candidate.attendance_date,
+        attendance_day_id=candidate.attendance_day_id,
+        shift_id_id=candidate.shift_id_id,
+        attendance_clock_out__isnull=True,
+        attendance_clock_out_date__isnull=True,
+    ).first()
+    if attendance is None:
+        return None
+
+    activity = AttendanceActivity.objects.select_for_update(of=("self",)).filter(
+        employee_id=employee,
+        attendance_date=attendance.attendance_date,
+        shift_day_id=attendance.attendance_day_id,
+        clock_out__isnull=True,
+        clock_out_date__isnull=True,
+    ).order_by("-pk").first()
+    if activity is None:
+        return None
+
+    clock_in = activity.in_datetime or timezone.make_aware(
+        datetime.combine(activity.clock_in_date or attendance.attendance_date, activity.clock_in)
+    )
+    if clock_in >= checkout_at:
+        return None
+
+    activity._change_reason = AUTOMATIC_CHECKOUT_REASON
+    return clock_out_attendance_and_activity(
+        employee, checkout_at.date(), checkout_at.strftime("%H:%M"), checkout_at,
+        attendance_date=attendance.attendance_date, attendance_activity=activity,
+    )
 
 
 def early_out_create(attendance):
