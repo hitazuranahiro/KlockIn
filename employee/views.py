@@ -21,6 +21,7 @@ import threading
 from datetime import date, datetime, timedelta
 from functools import partial
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -125,7 +126,11 @@ from employee.models import (
     EmployeeWorkInformation,
     NoteFiles,
 )
-from employee.threading import InvitationMailSendThread
+from employee.threading import (
+    INVITATION_RESULT_TIMEOUT,
+    InvitationMailSendThread,
+    invitation_result_key,
+)
 from klockin.decorators import (
     hx_request_required,
     logger,
@@ -2665,11 +2670,17 @@ def employee_send_invitation(request, emp_id):
 @permission_required("employee.change_employee")
 @require_http_methods(["POST"])
 def employee_bulk_send_invitation(request):
-    """
-    Emails each selected employee an invitation link, sent asynchronously
-    so the request returns immediately regardless of selection size.
-    """
-    ids = json.loads(request.POST.get("ids", "[]"))
+    """Queue selected employee invitations and return their delivery status URL."""
+    try:
+        submitted_ids = json.loads(request.POST.get("ids", "[]"))
+        if not isinstance(submitted_ids, list) or not all(
+            str(value).isascii() and str(value).isdecimal() for value in submitted_ids
+        ):
+            raise ValueError
+        ids = {int(value) for value in submitted_ids}
+    except (TypeError, ValueError):
+        return JsonResponse({"message": _("Select valid employee IDs.")}, status=400)
+
     candidates = Employee.objects.filter(id__in=ids).select_related(
         "employee_user_id", "employee_work_info"
     )
@@ -2678,20 +2689,35 @@ def employee_bulk_send_invitation(request):
         if can_manage_employee_login(request, employee)
     ]
     if not employees:
-        messages.error(request, _("No IDs provided."))
-        return JsonResponse({"message": "Success"})
-
+        return JsonResponse(
+            {"message": _("No selected employees can receive an invitation.")}, status=400
+        )
     if (
         settings.EMAIL_BACKEND == "base.backends.ConfiguredEmailBackend"
         and not ConfiguredEmailBackend().configuration
     ):
-        messages.error(request, _("Primary mail server is not configured"))
-        return JsonResponse({"message": "Success"})
+        return JsonResponse({"message": _("Mail server is not configured.")}, status=400)
 
-    thread = InvitationMailSendThread(request, employees)
+    batch_id = uuid4()
+    key = invitation_result_key(request.user.pk, batch_id)
+    cache.set(key, {"complete": False}, timeout=INVITATION_RESULT_TIMEOUT)
+    thread = InvitationMailSendThread(request, employees, batch_id, len(ids) - len(employees))
     thread.start()
-    messages.info(request, _("Invitations are being sent in the background."))
-    return JsonResponse({"message": "Success"})
+    return JsonResponse(
+        {"status_url": reverse("employee-bulk-invitation-result", args=[batch_id])},
+        status=202,
+    )
+
+
+@login_required
+@permission_required("employee.change_employee")
+@require_http_methods(["GET"])
+@never_cache
+def employee_bulk_invitation_result(request, batch_id):
+    result = cache.get(invitation_result_key(request.user.pk, batch_id))
+    if result is None:
+        return JsonResponse({"message": _("Invitation results are unavailable.")}, status=404)
+    return JsonResponse(result)
 
 
 @login_required

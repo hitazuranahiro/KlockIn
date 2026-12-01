@@ -9,6 +9,19 @@
     {% trans "Street address" as address_label %}
     {% trans "Postal code" as zip_label %}
     {% trans "Company logo (optional)" as icon_label %}
+    {% if link_form %}
+        <form class="ks-form" method="post" action="{{ company_url }}" hx-post="{{ company_url }}" hx-target="#ohAuthCard" hx-disabled-elt="find button[type=submit]">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="link">
+            {{ link_form.non_field_errors }}
+            <div class="ks-fields">
+                {% include "initialize_database/_setup_field.html" with field=link_form.company_id wide=True only %}
+            </div>
+            <div class="ks-actions">
+                <button class="ks-button ks-button--outline" type="submit">{% trans "Use this company and continue" %}</button>
+            </div>
+        </form>
+    {% endif %}
     <form class="ks-form" method="post" action="{{ company_url }}" enctype="multipart/form-data" hx-post="{{ company_url }}" hx-target="#ohAuthCard" hx-encoding="multipart/form-data" hx-disabled-elt="find button[type=submit]" data-setup-country="{% static 'index/country.js' %}">
         {% csrf_token %}
         {{ form.non_field_errors }}

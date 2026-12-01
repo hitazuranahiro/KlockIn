@@ -763,6 +763,19 @@ class CompanyForm(ModelForm):
         return icon
 
 
+class WorkspaceCompanyLinkForm(forms.Form):
+    company_id = forms.ModelChoiceField(
+        queryset=Company.objects.filter(is_active=True).order_by("company", "pk"),
+        label=_("Existing company"),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["company_id"].label_from_instance = lambda company: " — ".join(
+            filter(None, (company.company, company.address, company.city))
+        )
+
+
 class DepartmentForm(ModelForm):
     """
     Department model's form
@@ -3326,18 +3339,26 @@ class PassWordResetForm(forms.Form):
     def attach_branding_logo(email, logo_source):
         if not logo_source:
             return
-        if isinstance(logo_source, tuple):
-            name, image = logo_source
-        else:
-            name = logo_source
-            with open(logo_source, "rb") as logo_file:
-                image = logo_file.read()
-        logo = MIMEImage(image)
-        logo.add_header("Content-ID", "<company_logo>")
-        logo.add_header(
-            "Content-Disposition", "inline", filename=os.path.basename(name)
-        )
-        email.attach(logo)
+        for source in (logo_source, finders.find("klockin/mark.png")):
+            if not source:
+                continue
+            try:
+                if isinstance(source, tuple):
+                    name, image = source
+                else:
+                    name = source
+                    with open(source, "rb") as logo_file:
+                        image = logo_file.read()
+                logo = MIMEImage(image)
+            except (OSError, TypeError):
+                # An SVG or unreadable custom logo must not block credential mail.
+                continue
+            logo.add_header("Content-ID", "<company_logo>")
+            logo.add_header(
+                "Content-Disposition", "inline", filename=os.path.basename(name)
+            )
+            email.attach(logo)
+            return
 
     def send_mail(
         self,

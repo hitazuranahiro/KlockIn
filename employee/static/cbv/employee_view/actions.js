@@ -437,47 +437,101 @@ $(document).on("click", "#resetPasswordEmployees", function (e) {
     }
 });
 
-$(document).on("click", "#sendInvitationEmployees", function (e) {
-    e.preventDefault();
-    ids = [];
-    ids.push($("#selectedInstances").attr("data-ids"));
-    ids = JSON.parse($("#selectedInstances").attr("data-ids"));
-    if (ids.length === 0) {
+function showInvitationResults(result) {
+    const labels = {
+        sent: gettext("Sent"),
+        failed: gettext("Could not send"),
+        skipped: gettext("Skipped"),
+    };
+    const panel = document.createElement("div");
+    const recipients = document.createElement("ul");
+    recipients.className = "text-left";
+    result.results.forEach((recipient) => {
+        const item = document.createElement("li");
+        item.textContent = recipient.name + " — " + labels[recipient.status];
+        recipients.append(item);
+    });
+    panel.append(recipients);
+    if (result.unavailable) {
+        const skipped = document.createElement("p");
+        skipped.textContent = interpolate(
+            ngettext(
+                "%s selected account could not receive an invitation.",
+                "%s selected accounts could not receive invitations.",
+                result.unavailable
+            ),
+            [result.unavailable]
+        );
+        panel.append(skipped);
+    }
+    Swal.fire({
+        title: gettext("Invitation results"),
+        html: panel,
+        icon: result.unavailable || result.results.some((row) => row.status !== "sent")
+            ? "warning" : "success",
+    });
+}
+
+function pollInvitationResults(url, deadline) {
+    $.getJSON(url).done((result) => {
+        if (result.complete) {
+            showInvitationResults(result);
+        } else if (Date.now() < deadline) {
+            window.setTimeout(() => pollInvitationResults(url, deadline), 1000);
+        } else {
+            Swal.fire({
+                text: gettext("Delivery is still in progress. The final invitation results are not available yet."),
+                icon: "info",
+            });
+        }
+    }).fail(() => {
+        Swal.fire({
+            text: gettext("Invitation delivery could not be verified."),
+            icon: "warning",
+        });
+    });
+}
+
+$(document).on("click", "#sendInvitationEmployees", function (event) {
+    event.preventDefault();
+    const ids = JSON.parse($("#selectedInstances").attr("data-ids") || "[]");
+    if (!ids.length) {
         Swal.fire({
             text: i18nMessages.noRowsSelected,
             icon: "warning",
             confirmButtonText: i18nMessages.close,
         });
-    } else {
-        Swal.fire({
-            text: i18nMessages.confirmBulkInvite,
-            icon: "info",
-            showCancelButton: true,
-            confirmButtonColor: "#d33",
-            cancelButtonColor: "#6c757d",
-            confirmButtonText: i18nMessages.confirm,
-            cancelButtonText: i18nMessages.cancel,
-        }).then(function (result) {
-            if (result.isConfirmed) {
-                ids = [];
-                ids.push($("#selectedInstances").attr("data-ids"));
-                ids = JSON.parse($("#selectedInstances").attr("data-ids"));
-                $.ajax({
-                    type: "POST",
-                    url: "/employee/employee-bulk-send-invitation/",
-                    data: {
-                        csrfmiddlewaretoken: getCookie("csrftoken"),
-                        ids: JSON.stringify(ids),
-                    },
-                    success: function (response, textStatus, jqXHR) {
-                        if (jqXHR.status === 200) {
-                            reloadEmployeeListContainer();
-                        }
-                    },
-                });
-            }
-        });
+        return;
     }
+    Swal.fire({
+        text: i18nMessages.confirmBulkInvite,
+        icon: "info",
+        showCancelButton: true,
+        confirmButtonText: i18nMessages.confirm,
+        cancelButtonText: i18nMessages.cancel,
+    }).then((result) => {
+        if (!result.isConfirmed) return;
+        $.ajax({
+            type: "POST",
+            url: "/employee/employee-bulk-send-invitation/",
+            dataType: "json",
+            data: {
+                csrfmiddlewaretoken: getCookie("csrftoken"),
+                ids: JSON.stringify(ids),
+            },
+        }).done((response) => {
+            Swal.fire({
+                text: gettext("Invitations are being sent."),
+                didOpen: () => Swal.showLoading(),
+            });
+            pollInvitationResults(response.status_url, Date.now() + 300000);
+        }).fail((response) => {
+            Swal.fire({
+                text: response.responseJSON?.message || gettext("Invitations could not be queued."),
+                icon: "error",
+            });
+        });
+    });
 });
 
 $(document).on("click", "#employeeBulkUpdateId", function (e) {

@@ -24,10 +24,11 @@ blocked legitimate first-run setup on a production deployment. A test asserting
 """
 
 from django.templatetags.static import static
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from base.models import Company
+from base.models import Company, Department, JobPosition
+from employee.models import EmployeeWorkInformation
 from klockin.testkit import make_employee
 from klockin_auth.models import HorillaUser
 
@@ -156,3 +157,139 @@ class UninitializedDatabaseAllowsSetupFlow(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'class="ks-form"')
         self.assertContains(response, "Create an administrator")
+
+
+    @override_settings(DB_INIT_PASSWORD="fictional-workspace-setup")
+    def test_fresh_admin_can_create_and_link_the_first_company(self):
+        self.client.post(
+            reverse("initialize-database"), {"password": "fictional-workspace-setup"}
+        )
+        headers = {"HX-Request": "true"}
+        password = "December!Falcon723"
+        created = self.client.post(
+            reverse("initialize-database-user"),
+            {
+                "username": "workspace-owner",
+                "password": password,
+                "confirm_password": password,
+                "firstname": "Workspace",
+                "lastname": "Owner",
+                "badge_id": "SETUP01",
+                "email": "workspace-owner@example.test",
+                "phone": "09999999999",
+            },
+            headers=headers,
+        )
+        self.assertContains(created, "Save company and continue")
+        self.assertNotContains(created, "Use this company and continue")
+        company_step = self.client.post(
+            reverse("initialize-database-company"),
+            {
+                "company": "First setup company",
+                "address": "1 Fixture Street",
+                "country": "Philippines",
+                "state": "Metro Manila",
+                "city": "Manila",
+                "zip": "1000",
+                "hq": "on",
+            },
+            headers=headers,
+        )
+        self.assertContains(company_step, "Add department")
+        company = Company.objects.get(company="First setup company")
+        admin = HorillaUser.objects.get(username="workspace-owner", is_superuser=True)
+        self.assertEqual(admin.employee_get.get_company(), company)
+
+
+class ExistingCompanySetupResumeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.old_company = Company.objects.create(company="Existing headquarters", hq=True)
+        cls.selected_company = Company.objects.create(company="Existing branch")
+        cls.inactive_company = Company.objects.create(company="Archived company", is_active=False)
+        cls.admin = HorillaUser.objects.create_superuser(
+            username="setup-resume", email="setup-resume@example.test", password="fixture-setup"
+        )
+        cls.employee = make_employee(
+            company=cls.old_company, user=cls.admin, email=cls.admin.email
+        )
+        EmployeeWorkInformation._base_manager.filter(employee_id=cls.employee).update(
+            company_id=None
+        )
+        cls.old_department = Department._base_manager.create(
+            department="Headquarters department"
+        )
+        cls.old_department.company_id.add(cls.old_company)
+
+    def setUp(self):
+        self.client.force_login(self.admin)
+        self.headers = {"HX-Request": "true"}
+
+    def linked_company(self):
+        return EmployeeWorkInformation._base_manager.get(employee_id=self.employee).company_id
+
+    def test_unlinked_admin_can_choose_the_existing_company_and_resume(self):
+        response = self.client.get(reverse("initialize-database"))
+        self.assertContains(response, "Use this company and continue")
+        self.assertContains(response, "Existing headquarters")
+        self.assertContains(response, "Existing branch")
+        self.assertNotContains(response, "Archived company")
+        self.assertIsNone(self.linked_company())
+
+        company_url = reverse("initialize-database-company")
+        invalid = self.client.post(
+            company_url, {"action": "link", "company_id": self.inactive_company.pk},
+            headers=self.headers,
+        )
+        self.assertFalse(invalid.context["link_form"].is_valid())
+        self.assertIsNone(self.linked_company())
+        linked = self.client.post(
+            company_url, {"action": "link", "company_id": self.selected_company.pk},
+            headers=self.headers,
+        )
+        self.assertContains(linked, "Add department")
+        self.assertEqual(self.linked_company(), self.selected_company)
+        self.assertEqual(Company.objects.count(), 3)
+        self.assertEqual(self.client.session["selected_company"], str(self.selected_company.pk))
+
+        # Subsequent setup requests cannot reassign the administrator.
+        self.client.post(
+            company_url, {"action": "link", "company_id": self.old_company.pk},
+            headers=self.headers,
+        )
+        self.assertEqual(self.linked_company(), self.selected_company)
+
+        resumed = self.client.get(reverse("initialize-database"))
+        self.assertContains(resumed, "Add department")
+        self.assertNotContains(resumed, "Headquarters department")
+
+        department = self.client.post(
+            reverse("initialize-database-department"),
+            {"department": "Branch department", "company_id": self.selected_company.pk},
+            headers=self.headers,
+        )
+        self.assertContains(department, "Branch department")
+        new_department = Department._base_manager.get(
+            department="Branch department", company_id=self.selected_company
+        )
+        positions = self.client.get(
+            reverse("initialize-database-job-position"), headers=self.headers
+        )
+        self.assertContains(positions, "Branch department")
+        self.assertNotContains(positions, "Headquarters department")
+        created = self.client.post(
+            reverse("initialize-database-job-position"),
+            {
+                "job_position": "Branch supervisor",
+                "department_id": [new_department.pk],
+                "company_id": self.selected_company.pk,
+                "headcount": 0,
+            },
+            headers=self.headers,
+        )
+        self.assertContains(created, "Branch supervisor")
+        self.assertTrue(
+            JobPosition._base_manager.filter(
+                job_position="Branch supervisor", department_id=new_department
+            ).exists()
+        )

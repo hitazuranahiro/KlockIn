@@ -240,6 +240,11 @@ urlpatterns = [
         name="employee-bulk-send-invitation",
     ),
     path(
+        "employee-bulk-invitation-result/<uuid:batch_id>/",
+        views.employee_bulk_invitation_result,
+        name="employee-bulk-invitation-result",
+    ),
+    path(
         "employee-archive/<int:obj_id>/",
         views.employee_archive,
         name="employee-archive",

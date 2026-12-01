@@ -122,6 +122,7 @@ from base.forms import (
     WorkTypeRequestCommentForm,
     WorkTypeRequestForm,
     WorkspaceAdministratorForm,
+    WorkspaceCompanyLinkForm,
     find_reset_user,
 )
 from base.import_template_data import import_template_frame, write_import_xlsx
@@ -203,6 +204,7 @@ from klockin.decorators import (
     superuser_required,
 )
 from klockin.group_by import group_by_queryset
+from klockin.klockin_middlewares import set_selected_company
 from klockin.http.response import HorillaRedirect, with_bulk_result
 from klockin.menu import get_settings_menu
 from klockin.methods import get_horilla_model_class, remove_dynamic_url
@@ -561,27 +563,55 @@ def _setup_shell(request, step, **context):
     )
 
 
+def _setup_company_context(form=None, link_form=None):
+    if form is None:
+        form = CompanyForm(initial={"hq": True})
+    if link_form is None:
+        link_form = WorkspaceCompanyLinkForm()
+    return {
+        "form": form,
+        "link_form": link_form if link_form.is_bound or link_form.fields["company_id"].queryset.exists() else None,
+    }
+
+
+def _setup_company(request):
+    employee = getattr(request.user, "employee_get", None)
+    company = employee.get_company() if employee and employee.is_active else None
+    if company is None:
+        raise PermissionDenied
+    set_selected_company(str(company.pk))
+    return company
+
+
+def _setup_organization_form(form_class, company, data=None, *, instance=None):
+    form = form_class(data, instance=instance, initial={"company_id": company.pk})
+    if "company_id" in form.fields:
+        form.fields["company_id"].queryset = Company.objects.filter(pk=company.pk)
+    if "department_id" in form.fields:
+        form.fields["department_id"].queryset = Department._base_manager.filter(company_id=company)
+    if "manager" in form.fields:
+        form.fields["manager"].queryset = Employee._base_manager.filter(
+            employee_work_info__company_id=company
+        )
+    return form
+
+
 def _resume_setup(request):
     user = request.user
     employee = getattr(user, "employee_get", None)
     if not (user.is_superuser and user.is_active and employee and employee.is_active):
         return redirect("login")
 
-    if not Company.objects.exists():
-        return _setup_shell(
-            request, "klockin_company", form=CompanyForm(initial={"hq": True})
-        )
-
     company = employee.get_company()
     if company is None:
-        return redirect("home-page")
+        return _setup_shell(request, "klockin_company", **_setup_company_context())
 
     departments = Department._base_manager.filter(company_id=company)
     if not departments.exists():
         return _setup_shell(
             request,
             "klockin_department",
-            form=DepartmentForm(initial={"company_id": company}),
+            form=_setup_organization_form(DepartmentForm, company),
             departments=departments,
         )
 
@@ -590,7 +620,7 @@ def _resume_setup(request):
         return _setup_shell(
             request,
             "klockin_job_position",
-            form=JobPositionMultiForm(initial={"company_id": company}),
+            form=_setup_organization_form(JobPositionMultiForm, company),
             job_positions=job_positions,
             company=company,
         )
@@ -677,7 +707,7 @@ def initialize_database_user(request):
             return render(
                 request,
                 "initialize_database/klockin_company.html",
-                {"form": CompanyForm(initial={"hq": True})},
+                _setup_company_context(),
             )
     return render(request, "initialize_database/klockin_user_signup.html", {"form": form})
 
@@ -685,14 +715,24 @@ def initialize_database_user(request):
 @superuser_required
 @hx_request_required
 def initialize_database_company(request):
-    """Create the setup company and link the administrator's employee record."""
+    """Create or explicitly select the administrator's setup company."""
+    employee = getattr(request.user, "employee_get", None)
+    if not employee or not employee.is_active:
+        raise PermissionDenied
+
+    company = employee.get_company()
+    if company is not None:
+        return HorillaRedirect(request, redirect_to=reverse("initialize-database"))
+
+    linking = request.method == "POST" and request.POST.get("action") == "link"
     form = CompanyForm(
-        request.POST if request.method == "POST" else None,
-        request.FILES if request.method == "POST" else None,
+        request.POST if request.method == "POST" and not linking else None,
+        request.FILES if request.method == "POST" and not linking else None,
         initial={"hq": True},
     )
-    if request.method == "POST" and form.is_valid():
-        employee = request.user.employee_get
+    link_form = WorkspaceCompanyLinkForm(request.POST if linking else None)
+    selected_form = link_form if linking else form
+    if request.method == "POST" and selected_form.is_valid():
         try:
             with transaction.atomic():
                 work_info, _created = (
@@ -701,209 +741,137 @@ def initialize_database_company(request):
                 )
                 company = work_info.company_id
                 if company is None:
-                    company = form.save()
+                    if linking:
+                        company = Company.objects.select_for_update().get(
+                            pk=link_form.cleaned_data["company_id"].pk, is_active=True
+                        )
+                    else:
+                        company = form.save()
                     work_info.company_id = company
                     work_info.save(update_fields=["company_id"])
-        except (IntegrityError, ValidationError):
-            form.add_error(
-                None, _("The company could not be linked to your administrator. Check the company details and try again.")
+        except (Company.DoesNotExist, IntegrityError, ValidationError):
+            selected_form.add_error(
+                None, _("The company could not be linked. Check the company details and try again.")
             )
         else:
+            request.session["selected_company"] = str(company.pk)
+            set_selected_company(str(company.pk))
             return render(
                 request,
                 "initialize_database/klockin_department.html",
                 {
-                    "form": DepartmentForm(initial={"company_id": company}),
+                    "form": _setup_organization_form(DepartmentForm, company),
                     "departments": Department._base_manager.filter(company_id=company),
                 },
             )
-    return render(request, "initialize_database/klockin_company.html", {"form": form})
+    return render(
+        request, "initialize_database/klockin_company.html",
+        _setup_company_context(form, link_form),
+    )
 
 
 @superuser_required
 @hx_request_required
 def initialize_database_department(request):
-    """
-    Handles the department creation step during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-
-    Returns:
-        HttpResponse: The rendered HTML template for department creation.
-    """
-    departments = Department.objects.all()
-    form = DepartmentForm(initial={"company_id": Company.objects.first()})
-    if request.method == "POST":
-        form = DepartmentForm(request.POST)
-        if form.is_valid():
-            company = form.cleaned_data.get("company_id")
-            form.save()
-            form = DepartmentForm(initial={"company_id": company})
+    company = _setup_company(request)
+    form = _setup_organization_form(
+        DepartmentForm, company, request.POST if request.method == "POST" else None
+    )
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        form = _setup_organization_form(DepartmentForm, company)
     return render(
         request,
         "initialize_database/klockin_department_form.html",
-        {"form": form, "departments": departments},
+        {"form": form, "departments": Department._base_manager.filter(company_id=company)},
     )
 
 
 @superuser_required
 @hx_request_required
 def initialize_department_edit(request, obj_id):
-    """
-    Handles editing of an existing department during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-        obj_id (int): The ID of the department to be edited.
-
-    Returns:
-        HttpResponse: The rendered HTML template for department editing.
-    """
-    department = Department.find(obj_id)
-    form = DepartmentForm(instance=department)
-    if request.method == "POST":
-        form = DepartmentForm(request.POST, instance=department)
-        if form.is_valid():
-            company = form.cleaned_data.get("company_id")
-            form.save()
-            return render(
-                request,
-                "initialize_database/klockin_department_form.html",
-                {
-                    "form": DepartmentForm(initial={"company_id": company}),
-                    "departments": Department.objects.all(),
-                },
-            )
+    company = _setup_company(request)
+    departments = Department._base_manager.filter(company_id=company)
+    department = get_object_or_404(departments, pk=obj_id)
+    form = _setup_organization_form(
+        DepartmentForm, company, request.POST if request.method == "POST" else None,
+        instance=department,
+    )
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        return render(
+            request,
+            "initialize_database/klockin_department_form.html",
+            {"form": _setup_organization_form(DepartmentForm, company), "departments": departments},
+        )
     return render(
         request,
         "initialize_database/klockin_department_form.html",
-        {
-            "form": form,
-            "department": department,
-            "departments": Department.objects.all(),
-        },
+        {"form": form, "department": department, "departments": departments},
     )
 
 
 @superuser_required
 @hx_request_required
 def initialize_department_delete(request, obj_id):
-    """
-    Handles the deletion of an existing department during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-        obj_id (int): The ID of the department to be deleted.
-
-    Returns:
-        HttpResponse: A redirect response to the department creation page.
-    """
-    department = Department.find(obj_id)
-    department.delete() if department else None
+    company = _setup_company(request)
+    department = get_object_or_404(Department._base_manager, pk=obj_id, company_id=company)
+    department.delete()
     return redirect(initialize_database_department)
 
 
 @superuser_required
 @hx_request_required
 def initialize_database_job_position(request):
-    """
-    Handles the job position creation step during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-
-    Returns:
-        HttpResponse: The rendered HTML template for job position creation.
-    """
-    company = Company.objects.first()
-    form = JobPositionMultiForm(initial={"company_id": company})
+    company = _setup_company(request)
+    positions = JobPosition._base_manager.filter(department_id__company_id=company)
+    form = _setup_organization_form(
+        JobPositionMultiForm, company, request.POST if request.method == "POST" else None
+    )
     if request.method == "POST":
-        form = JobPositionMultiForm(request.POST)
         if form.is_valid():
             form.save()
-            form = JobPositionMultiForm(initial={"company_id": Company.objects.first()})
-        return render(
-            request,
-            "initialize_database/klockin_job_position_form.html",
-            {
-                "form": form,
-                "job_positions": JobPosition.objects.all(),
-                "company": company,
-            },
-        )
-    return render(
-        request,
-        "initialize_database/klockin_job_position.html",
-        {"form": form, "job_positions": JobPosition.objects.all(), "company": company},
-    )
+            form = _setup_organization_form(JobPositionMultiForm, company)
+        template = "initialize_database/klockin_job_position_form.html"
+    else:
+        template = "initialize_database/klockin_job_position.html"
+    return render(request, template, {"form": form, "job_positions": positions, "company": company})
 
 
 @superuser_required
 @hx_request_required
 def initialize_job_position_edit(request, obj_id):
-    """
-    Handles editing of an existing job position during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-        obj_id (int): The ID of the job position to be edited.
-
-    Returns:
-        HttpResponse: The rendered HTML template for job position editing.
-    """
-    company = Company.objects.first()
-    job_position = JobPosition.find(obj_id)
-    form = JobPositionForm(instance=job_position)
-    if request.method == "POST":
-        form = JobPositionForm(request.POST, instance=job_position)
-        if form.is_valid():
-            form.save(commit=True)
-            return render(
-                request,
-                "initialize_database/klockin_job_position_form.html",
-                {
-                    "form": JobPositionMultiForm(initial={"company_id": company}),
-                    "job_positions": JobPosition.objects.all(),
-                    "company": company,
-                },
-            )
+    company = _setup_company(request)
+    positions = JobPosition._base_manager.filter(department_id__company_id=company)
+    job_position = get_object_or_404(positions, pk=obj_id)
+    form = _setup_organization_form(
+        JobPositionForm, company, request.POST if request.method == "POST" else None,
+        instance=job_position,
+    )
+    if request.method == "POST" and form.is_valid():
+        form.save(commit=True)
+        form = _setup_organization_form(JobPositionMultiForm, company)
+        job_position = None
     return render(
         request,
         "initialize_database/klockin_job_position_form.html",
-        {
-            "form": form,
-            "job_position": job_position,
-            "job_positions": JobPosition.objects.all(),
-            "company": company,
-        },
+        {"form": form, "job_position": job_position, "job_positions": positions, "company": company},
     )
 
 
 @superuser_required
 @hx_request_required
 def initialize_job_position_delete(request, obj_id):
-    """
-    Handles the deletion of an existing job position during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-        obj_id (int): The ID of the job position to be deleting.
-
-    Returns:
-        HttpResponse: The rendered HTML template for job position creating.
-    """
-    company = Company.objects.first()
-    job_position = JobPosition.find(obj_id)
-    job_position.delete() if job_position else None
+    company = _setup_company(request)
+    positions = JobPosition._base_manager.filter(department_id__company_id=company)
+    job_position = get_object_or_404(positions, pk=obj_id)
+    job_position.delete()
     return render(
         request,
         "initialize_database/klockin_job_position_form.html",
         {
-            "form": JobPositionMultiForm(
-                initial={"company_id": Company.objects.first()}
-            ),
-            "job_positions": JobPosition.objects.all(),
+            "form": _setup_organization_form(JobPositionMultiForm, company),
+            "job_positions": positions,
             "company": company,
         },
     )
