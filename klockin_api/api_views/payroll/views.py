@@ -1,5 +1,4 @@
 import gettext
-from collections import defaultdict
 
 from django.contrib.auth.decorators import permission_required
 from django.core.exceptions import ValidationError
@@ -35,7 +34,8 @@ from payroll.models.models import (
 )
 from payroll.models.tax_models import TaxBracket
 from payroll.payslip_document import render_payslip_document
-from payroll.threadings.mail import MailSendThread
+from payroll.payslip_visibility import can_view_payslip, visible_payslips
+from payroll.threadings.mail import MailSendThread, released_payslip_ids
 from payroll.views.views import payslip_pdf
 
 from ...api_decorators.base.decorators import approver_permission_required
@@ -55,24 +55,16 @@ class PayslipView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, id=None):
-        if id:
+        if id is not None:
             payslip = Payslip.objects.filter(id=id).first()
             if payslip is None:
                 return Response({"detail": "Not found."}, status=404)
-            if (
-                request.user.has_perm("payroll.view_payslip")
-                or payslip.employee_id == request.user.employee_get
-            ):
-                serializer = PayslipSerializer(payslip)
-                return Response(serializer.data, status=200)
-            return Response({"detail": _("Permission denied.")}, status=403)
-        if request.user.has_perm("payroll.view_payslip"):
-            payslips = Payslip.objects.all()
-        else:
-            payslips = Payslip.objects.filter(
-                employee_id__employee_user_id=request.user
-            )
+            if not can_view_payslip(request.user, payslip):
+                return Response({"detail": _("Permission denied.")}, status=403)
+            serializer = PayslipSerializer(payslip)
+            return Response(serializer.data, status=200)
 
+        payslips = visible_payslips(Payslip.objects.all(), request.user)
         payslip_filter_queryset = PayslipFilter(request.GET, payslips).qs
         # groupby workflow
         field_name = request.GET.get("groupby_field", None)
@@ -90,13 +82,10 @@ class PayslipDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, id):
-        if request.user.has_perm("payroll.view_payslip"):
-            return payslip_pdf(request, id)
-
-        if Payslip.objects.filter(id=id, employee_id=request.user.employee_get):
-            return payslip_pdf(request, id)
-        else:
-            raise Response({"error": _("You don't have permission")})
+        payslip = get_object_or_404(Payslip, pk=id)
+        if not can_view_payslip(request.user, payslip):
+            return Response({"detail": _("Permission denied.")}, status=403)
+        return payslip_pdf(request, id)
 
 
 class PayslipSendMailView(APIView):
@@ -104,25 +93,18 @@ class PayslipSendMailView(APIView):
 
     @method_decorator(permission_required("payroll.add_payslip"))
     def post(self, request):
+        payslip_ids = released_payslip_ids(request.data.get("id", []))
+        if not payslip_ids:
+            return Response(
+                {"error": _("Select only confirmed or paid payslips to send by email.")},
+                status=400,
+            )
+
         email_backend = ConfiguredEmailBackend()
-        if not getattr(
-            email_backend, "dynamic_username_with_display_name", None
-        ) or not len(email_backend.dynamic_username_with_display_name):
+        if not getattr(email_backend, "dynamic_username_with_display_name", None):
             return Response({"error": _("Email server is not configured")}, status=400)
 
-        payslip_ids = request.data.get("id", [])
-        payslips = Payslip.objects.filter(id__in=payslip_ids)
-        result_dict = defaultdict(
-            lambda: {"employee_id": None, "instances": [], "count": 0}
-        )
-
-        for payslip in payslips:
-            employee_id = payslip.employee_id
-            result_dict[employee_id]["employee_id"] = employee_id
-            result_dict[employee_id]["instances"].append(payslip)
-            result_dict[employee_id]["count"] += 1
-        mail_thread = MailSendThread(request, result_dict=result_dict, ids=payslip_ids)
-        mail_thread.start()
+        MailSendThread(request, payslip_ids).start()
         return Response({"status": "success"}, status=200)
 
 
@@ -488,15 +470,8 @@ class PayslipPDFAPIView(APIView):
     content_negotiation_class = PayslipContentNegotiation
 
     def get(self, request, id, format=None):
-        # get payslip or 404
         payslip = get_object_or_404(Payslip, id=id)
-
-        # authorization: same logic as your view
-        user = request.user
-        if not (
-            user.has_perm("payroll.view_payslip")
-            or payslip.employee_id.employee_user_id == user
-        ):
+        if not can_view_payslip(request.user, payslip):
             return Response(
                 {"detail": _("You do not have permission to view this payslip.")},
                 status=status.HTTP_403_FORBIDDEN,

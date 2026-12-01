@@ -10,7 +10,7 @@
 		>
 			<ion-icon name="download"></ion-icon>
 		</a>
-		{% if perms.payroll.add_payslip %}
+		{% if perms.payroll.add_payslip and instance.is_released_to_employee %}
 			<button
 				hx-confirm="{% trans 'Do you want to sent the payslip by mail?' %}"
 				hx-get="{% url 'send-slip' %}?id={{instance.id}}"

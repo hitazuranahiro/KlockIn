@@ -79,7 +79,7 @@ class _PayslipsBody extends StatelessWidget {
                 const EyebrowLabel('No payslips yet'),
                 const SizedBox(height: AppSpace.x8),
                 Text(
-                  'Payslips appear here once payroll has been run for you.',
+                  'Your payslips will appear here after payroll is approved.',
                   style: AppText.body,
                 ),
               ],

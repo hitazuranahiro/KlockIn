@@ -9,7 +9,6 @@ import contextlib
 import json
 import math
 import operator
-from collections import defaultdict
 from datetime import date, datetime, timedelta
 from itertools import groupby
 from urllib.parse import parse_qs
@@ -85,7 +84,8 @@ from payroll.models.models import (
     ReimbursementMultipleAttachment,
     SalaryStructure,
 )
-from payroll.threadings.mail import MailSendThread
+from payroll.payslip_visibility import payslip_creation_status, visible_payslips
+from payroll.threadings.mail import MailSendThread, released_payslip_ids
 
 # from asset.models import Asset
 
@@ -863,15 +863,6 @@ def generate_payslip(request):
                     )
                 )
                 instances.append(instance)
-                notify.send(
-                    request.user.employee_get,
-                    recipient=employee.employee_user_id,
-                    verb=gettext_noop("Payslip has been generated for you."),
-                    redirect=reverse(
-                        "view-created-payslip", kwargs={"payslip_id": instance.id}
-                    ),
-                    icon="close",
-                )
             messages.success(
                 request,
                 _("%(emp_count)s payslip saved as draft") % {"emp_count": emp_count},
@@ -944,6 +935,7 @@ def create_payslip(request, new_post_data=None):
     form = forms.PayslipForm()
 
     if request.method == "POST":
+        status = payslip_creation_status(request.user, request.GET.get("status"))
         employee_id = request.POST.get("employee_id")
         start_date = (
             datetime.strptime(request.POST.get("start_date"), "%Y-%m-%d").date()
@@ -989,21 +981,22 @@ def create_payslip(request, new_post_data=None):
                     **payslip_fields(
                         payslip_data,
                         employee,
-                        status=request.GET.get("status") or "draft",
+                        status=status,
                     )
                 )
                 form = forms.PayslipForm()
                 messages.success(request, _("Payslip Saved"))
                 payslip = payslip_data["instance"]
-                notify.send(
-                    request.user.employee_get,
-                    recipient=employee.employee_user_id,
-                    verb=gettext_noop("Payslip has been generated for you."),
-                    redirect=reverse(
-                        "view-created-payslip", kwargs={"payslip_id": payslip.pk}
-                    ),
-                    icon="close",
-                )
+                if payslip.is_released_to_employee:
+                    notify.send(
+                        request.user.employee_get,
+                        recipient=employee.employee_user_id,
+                        verb=gettext_noop("Payslip has been generated for you."),
+                        redirect=reverse(
+                            "view-created-payslip", kwargs={"payslip_id": payslip.pk}
+                        ),
+                        icon="close",
+                    )
                 return HorillaRedirect(
                     request,
                     redirect_to=reverse(
@@ -1161,12 +1154,9 @@ def view_payslip(request):
     """
     This method is used to render the template for viewing a payslip.
     """
-    if request.user.has_perm("payroll.view_payslip"):
-        payslips = Payslip.objects.all()
-    else:
-        payslips = Payslip.objects.filter(employee_id__employee_user_id=request.user)
+    visible = visible_payslips(Payslip.objects.all(), request.user)
     export_column = forms.PayslipExportColumnForm()
-    filter_form = PayslipFilter(request.GET, payslips)
+    filter_form = PayslipFilter(request.GET, queryset=visible)
     payslips = filter_form.qs
     bulk_form = forms.GeneratePayslipForm()
     field = request.GET.get("group_by")
@@ -1183,7 +1173,7 @@ def view_payslip(request):
             "payslips": payslips,
             "f": filter_form,
             "export_column": export_column,
-            "export_filter": PayslipFilter(request.GET),
+            "export_filter": PayslipFilter(request.GET, queryset=visible),
             "bulk_form": bulk_form,
             "filter_dict": data_dict,
             "gp_fields": PayslipReGroup.fields,
@@ -1198,14 +1188,8 @@ def filter_payslip(request):
     Filter and retrieve a list of payslips based on the provided query parameters.
     """
     query_string = request.GET.urlencode()
-    if request.user.has_perm("payroll.view_payslip"):
-        payslips = PayslipFilter(request.GET).qs
-    else:
-        emp_request = request.GET.copy()
-        employee = Employee.objects.filter(employee_user_id=request.user.id).first()
-        employee_id = employee.id
-        emp_request["employee_id"] = str(employee_id)
-        payslips = PayslipFilter(emp_request).qs
+    visible = visible_payslips(Payslip.objects.all(), request.user)
+    payslips = PayslipFilter(request.GET, queryset=visible).qs
     template = "payroll/payslip/payslip_table.html"
     view = request.GET.get("view")
     if view == "card":
@@ -1249,13 +1233,14 @@ def payslip_export(request):
             request, message=_("You don't have access to export this data")
         )
 
+    visible = visible_payslips(Payslip.objects.all(), request.user)
     if request.META.get("HTTP_HX_REQUEST"):
         return render(
             request,
             "payroll/payslip/payslip_export_filter.html",
             {
                 "export_column": forms.PayslipExportColumnForm(),
-                "export_filter": PayslipFilter(request.GET),
+                "export_filter": PayslipFilter(request.GET, queryset=visible),
             },
         )
 
@@ -1267,7 +1252,7 @@ def payslip_export(request):
     }
     selected_columns = []
     payslips_data = {}
-    payslips = PayslipFilter(request.GET).qs
+    payslips = PayslipFilter(request.GET, queryset=visible).qs
     today_date = date.today().strftime("%Y-%m-%d")
     file_name = f"Payslip_excel_{today_date}.xlsx"
     selected_fields = request.GET.getlist("selected_fields")
@@ -1283,7 +1268,7 @@ def payslip_export(request):
         with contextlib.suppress(ValueError, SyntaxError):
             instance_ids = ast.literal_eval(instance_ids)
             if instance_ids:
-                payslips = Payslip.objects.filter(pk__in=instance_ids)
+                payslips = visible.filter(pk__in=instance_ids)
                 has_instance_ids = True
 
     if not selected_fields:
@@ -1291,7 +1276,7 @@ def payslip_export(request):
         if not has_instance_ids:
             ids = request.GET.get("ids", "[]")
             id_list = json.loads(ids)
-            payslips = Payslip.objects.filter(id__in=id_list)
+            payslips = visible.filter(id__in=id_list)
 
     excel_columns_map = dict(forms.excel_columns)
     for value in selected_fields:
@@ -1356,41 +1341,28 @@ def hx_create_allowance(request):
 # @hx_request_required
 @permission_required("payroll.add_payslip")
 def send_slip(request):
-    """
-    Send payslip method
-    """
+    """Queue email for a selection of released payslips."""
+    ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
+    def result(message, *, accepted=False):
+        if ajax:
+            return JsonResponse({"message": message}, status=200 if accepted else 400)
+        level = messages.info if accepted else messages.error
+        level(request, message)
+        if request.GET.get("view") or request.headers.get("HX-Request"):
+            return HorillaRedirect(request)
+        return redirect(reverse("payslip-list"))
+
+    payslip_ids = released_payslip_ids(request.GET.getlist("id"))
+    if not payslip_ids:
+        return result(_("Select only confirmed or paid payslips to send by email."))
 
     email_backend = ConfiguredEmailBackend()
-    view = request.GET.get("view")
-    payslip_ids = request.GET.getlist("id")
+    if not getattr(email_backend, "dynamic_from_email_with_display_name", None):
+        return result(_("Email server is not configured"))
 
-    # payslip_ids = request.GET.get("id")
-    payslips = Payslip.objects.filter(id__in=payslip_ids)
-    if not getattr(
-        email_backend, "dynamic_from_email_with_display_name", None
-    ) or not len(email_backend.dynamic_from_email_with_display_name):
-        messages.error(request, _("Email server is not configured"))
-        if view:
-            return HorillaRedirect(request)
-        else:
-            return redirect(reverse("payslip-list"))
-
-    result_dict = defaultdict(
-        lambda: {"employee_id": None, "instances": [], "count": 0}
-    )
-    for payslip in payslips:
-        employee_id = payslip.employee_id
-        result_dict[employee_id]["employee_id"] = employee_id
-        result_dict[employee_id]["instances"].append(payslip)
-        result_dict[employee_id]["count"] += 1
-
-    mail_thread = MailSendThread(request, result_dict=result_dict, ids=payslip_ids)
-    mail_thread.start()
-    messages.info(request, _("Mail processing"))
-    if view:
-        return HorillaRedirect(request)
-    else:
-        return redirect(reverse("payslip-list"))
+    MailSendThread(request, payslip_ids).start()
+    return result(_("Mail processing"), accepted=True)
 
 
 @login_required
@@ -2233,7 +2205,8 @@ def payslip_detailed_export_data(request):
     selected_columns = []
     payslips_data = []
     totals = {}
-    payslips = PayslipFilter(request.GET).qs
+    visible = visible_payslips(Payslip.objects.all(), request.user)
+    payslips = PayslipFilter(request.GET, queryset=visible).qs
     selected_fields = request.GET.getlist("selected_fields")
     form = forms.PayslipExportColumnForm()
 
@@ -2454,7 +2427,10 @@ def payslip_detailed_export(request):
             "payroll/payslip/payslip_export_filter.html",
             {
                 "export_column": forms.PayslipExportColumnForm(),
-                "export_filter": PayslipFilter(request.GET),
+                "export_filter": PayslipFilter(
+                    request.GET,
+                    queryset=visible_payslips(Payslip.objects.all(), request.user),
+                ),
                 "report": True,
             },
         )

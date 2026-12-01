@@ -15,6 +15,7 @@ from django.utils.translation import gettext as _
 
 from base.templatetags.klockinfilters import is_check_in_enabled
 from klockin.decorators import login_required
+from payroll.payslip_visibility import RELEASED_PAYSLIP_STATUSES
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -214,7 +215,7 @@ def ess_kpi_data(request):
         ps = (
             Payslip.objects.filter(
                 employee_id=employee,
-                status__in=["confirmed", "paid"],
+                status__in=RELEASED_PAYSLIP_STATUSES,
             )
             .order_by("-end_date")
             .first()
@@ -570,7 +571,7 @@ def ess_payslips(request):
 
         qs = Payslip.objects.filter(
             employee_id=employee,
-            status__in=["confirmed", "paid"],
+            status__in=RELEASED_PAYSLIP_STATUSES,
             end_date__lte=to_date,
         ).order_by("-end_date")[:6]
         for ps in qs:

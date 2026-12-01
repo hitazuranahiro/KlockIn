@@ -14,8 +14,8 @@ company's row, so the dashboard showed "£" and the two disagreed.
 """
 
 from contextvars import Context
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from datetime import date
+from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse
@@ -24,6 +24,7 @@ from django.test import RequestFactory, TestCase
 from base.models import Company
 from base.templatetags.klockinfilters import currency_symbol_position
 from klockin.klockin_middlewares import _thread_locals, set_selected_company
+from klockin.testkit.factories import make_employee, make_payslip
 from payroll.context_processors import default_currency
 from payroll.models.tax_models import PayrollSettings
 from payroll.threadings.mail import MailSendThread
@@ -96,18 +97,20 @@ class CurrencySettingsTests(TestCase):
         """
         set_selected_company(str(self.company.id))
         request = RequestFactory().get("/")
-        payslip = SimpleNamespace(
-            id=1,
-            employee_id=MagicMock(),
-            get_payslip_title=lambda: "Payslip",
-            get_name=lambda: "Employee",
+        request.user = AnonymousUser()
+        employee = make_employee(company=self.company, email="currency-payslip@example.test")
+        payslip = make_payslip(
+            employee=employee,
+            start_date=date(2026, 11, 1),
+            end_date=date(2026, 11, 30),
+            status="confirmed",
         )
-        mail = MailSendThread(request, {1: {"instances": [payslip]}}, [1])
+        mail = MailSendThread(request, [payslip.pk])
         seen = []
 
         def payslip_pdf(request, payslip_id):
             seen.append(PayrollSettings.currency_for_selected_company())
-            return HttpResponse(b"")
+            return HttpResponse(b"%PDF-", content_type="application/pdf")
 
         with patch("payroll.threadings.mail.payslip_pdf", payslip_pdf), patch(
             "payroll.threadings.mail.render_to_string", return_value=""

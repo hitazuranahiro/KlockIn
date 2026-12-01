@@ -460,21 +460,18 @@
             type: "get",
             url: `/payroll/send-slip`,
             data: { id: ids },
+            dataType: "json",
             traditional: true,
             success: function (response) {
-                var mailProcessingMessage = "Mail processing.";
-
-              $("#messages").html(
-                $(`
-              <div class="oh-alert-container">
-                <div class="oh-alert oh-alert--animated oh-alert--info">`
-                  + mailProcessingMessage +`
-                </div>
-              </div>
-              `)
-              );
+              Swal.fire({ text: response.message, icon: "info" });
               $("#unselectAllPayslip").click();
               $(".payslip-checkbox:checked").prop("checked", false).change();
+            },
+            error: function (response) {
+              Swal.fire({
+                text: response.responseJSON?.message || gettext("Could not send the selected payslips."),
+                icon: "error",
+              });
             },
           });
         }else{

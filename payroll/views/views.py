@@ -21,6 +21,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext_noop
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_POST
 
 from base.methods import (
@@ -65,6 +66,7 @@ from payroll.models.models import (
 from payroll.models.payroll_batch import PayrollBatch
 from payroll.models.tax_models import PayrollSettings
 from payroll.payslip_document import render_payslip_document
+from payroll.payslip_visibility import can_view_payslip, visible_payslips
 
 # Create your views here.
 
@@ -566,16 +568,11 @@ def update_payslip_status_no_id(request):
 
 
 def _serve_payslip_document(request, payslip_id, *, html=False, use_preferences=True):
-    from .component_views import filter_payslip
-
     payslip = Payslip.objects.filter(pk=payslip_id).first()
     if payslip is None:
         return render(request, "405.html")
-    if not (
-        request.user.has_perm("payroll.view_payslip")
-        or payslip.employee_id.employee_user_id_id == request.user.pk
-    ):
-        return redirect(filter_payslip)
+    if not can_view_payslip(request.user, payslip):
+        return redirect("payslip-batch-tabs")
 
     if use_preferences and not html and request.method == "GET" and request.GET.get("configure") == "1":
         from klockin.export_views import render_export_setup
@@ -598,16 +595,13 @@ def view_payslip_pdf(request, payslip_id):
 
 
 @login_required
-# @permission_required("payroll.view_payslip")
+@never_cache
 def view_created_payslip(request, payslip_id, **kwargs):
     """
     This method is used to view the saved payslips
     """
     payslip = Payslip.objects.filter(id=payslip_id).first()
-    if payslip is not None and (
-        request.user.has_perm("payroll.view_payslip")
-        or payslip.employee_id.employee_user_id == request.user
-    ):
+    if payslip is not None and can_view_payslip(request.user, payslip):
         # the data must be dictionary in the payslip model for the json field
         data = payslip.pay_head_data
         data["employee"] = payslip.employee_id
@@ -619,7 +613,7 @@ def view_created_payslip(request, payslip_id, **kwargs):
         data["total_calendar_days"] = get_total_calendar_days(data)
         data["company"] = Company.objects.filter(hq=True).first()
         return render(request, "payroll/payslip/individual_payslip.html", data)
-    return render(request, "404.html")
+    return render(request, "404.html", status=404)
 
 
 @login_required
@@ -1493,19 +1487,12 @@ def contract_select_filter(request):
     return JsonResponse(context)
 
 
-def _payslips_for_selection(user):
-    payslips = Payslip.objects.all()
-    if not user.has_perm("payroll.view_payslip"):
-        payslips = payslips.filter(employee_id__employee_user_id=user)
-    return payslips
-
-
 @login_required
 @hx_request_required
 def payslip_select(request):
     payslips = Payslip.objects.none()
     if request.GET.get("page") == "all":
-        payslips = _payslips_for_selection(request.user)
+        payslips = visible_payslips(Payslip.objects.all(), request.user)
 
     payslip_ids = [str(pk) for pk in payslips.values_list("pk", flat=True)]
     return JsonResponse({"payslip_ids": payslip_ids, "total_count": len(payslip_ids)})
@@ -1520,7 +1507,7 @@ def payslip_select_filter(request):
         return JsonResponse({})
 
     payslips = PayslipFilter(
-        filters, queryset=_payslips_for_selection(request.user)
+        filters, queryset=visible_payslips(Payslip.objects.all(), request.user)
     ).qs
     payslip_ids = [str(pk) for pk in payslips.values_list("pk", flat=True)]
     return JsonResponse({"payslip_ids": payslip_ids, "total_count": len(payslip_ids)})

@@ -43,13 +43,20 @@ final payrollApiProvider = Provider<PayrollApi>(
   (ref) => PayrollApi(ref.watch(apiClientProvider).dio),
 );
 
-final payslipsProvider = FutureProvider<List<PayslipSummary>>((ref) {
+// Recheck payroll access when an employee returns to a closed payslip screen.
+final payslipsProvider = FutureProvider.autoDispose<List<PayslipSummary>>((
+  ref,
+) {
   return ref.watch(payrollApiProvider).fetchPayslips();
 });
 
-final payslipProvider = FutureProvider.family<PayslipDetail, int>((ref, id) {
-  return ref.watch(payrollApiProvider).fetchPayslip(id);
-});
+final payslipProvider = FutureProvider.autoDispose.family<PayslipDetail, int>(
+  (ref, id) => ref.watch(payrollApiProvider).fetchPayslip(id),
+  retry: (count, error) {
+    if (error is ApiForbidden) return null;
+    return ProviderContainer.defaultRetry(count, error);
+  },
+);
 
 /// The configured currency symbol, when the server tells us.
 ///

@@ -40,6 +40,7 @@ from klockin.models import HorillaModel, upload_path
 from klockin_audit.models import HorillaAuditInfo, HorillaAuditLog
 from klockin_views.cbv_methods import render_template
 from payroll.methods.proration import BASIS_CHOICES
+from payroll.payslip_visibility import payslip_is_released
 
 logger = logging.getLogger(__name__)
 
@@ -4013,6 +4014,10 @@ class Payslip(HorillaModel):
         Display status
         """
         return dict(self.status_choices).get(self.status)
+
+    @property
+    def is_released_to_employee(self):
+        return payslip_is_released(self)
 
     @property
     def status_locked(self):

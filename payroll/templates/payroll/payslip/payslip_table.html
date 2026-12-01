@@ -135,7 +135,7 @@
                                             class="oh-btn oh-btn--light-bkg w-100"> <ion-icon
                                                 name="download"></ion-icon></button>
                                     </form>
-                                    {% if perms.payroll.add_payslip %}
+                                    {% if perms.payroll.add_payslip and payslip.is_released_to_employee %}
                                         <button hx-confirm="{% trans 'Do you want to send the payslip by mail?' %}"
                                             hx-get="{% url 'send-slip' %}?id={{payslip.id}}" hx-target="#payslips-table"
                                             title="{% trans 'Send via mail' %}" type="button" {% if payslip.sent_to_employee %}class="oh-btn sent-to-employee w-50" {% else %}class="oh-btn oh-btn--light-bkg w-50" {% endif %}>

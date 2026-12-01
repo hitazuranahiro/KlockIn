@@ -23,47 +23,44 @@ function getCookie(name) {
 }
 
 function bulkSendViaMail() {
-    ids = [];
-    ids.push($("#selectedInstances").attr("data-ids"));
-    maildata = JSON.parse($("#selectedInstances").attr("data-ids"));
-    if (maildata.length === 0) {
+    const ids = JSON.parse($("#selectedInstances").attr("data-ids") || "[]");
+    if (ids.length === 0) {
         Swal.fire({
             text: i18nMessages.noRowsSelected,
             icon: "warning",
             confirmButtonText: i18nMessages.close,
         });
-    } else {
-        Swal.fire({
-            text: gettext("Do you want to send the payslip by mail?"),
-            icon: "question",
-            showCancelButton: true,
-            confirmButtonColor: "#008000",
-            cancelButtonColor: "#6c757d",
-            confirmButtonText: i18nMessages.confirm,
-            cancelButtonText: i18nMessages.cancel,
-        }).then(function (result) {
-            if (result.isConfirmed) {
-
-                // ids.push($("#selectedInstances").attr("data-ids"));
-                //ids = JSON.parse($("#selectedInstances").attr("data-ids"));
-
-                $.ajax({
-
-                    type: "GET",
-                    url: "/payroll/send-slip",
-                    data: { id: maildata },
-                    traditional: true,
-                    success: function (response, textStatus, jqXHR) {
-                        if (jqXHR.status === 200) {
-                            location.reload();
-                        }
-                    },
-
-                });
-            }
-        });
+        return;
     }
 
+    Swal.fire({
+        text: gettext("Send the selected confirmed or paid payslips by email?"),
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: i18nMessages.confirm,
+        cancelButtonText: i18nMessages.cancel,
+    }).then(function (result) {
+        if (!result.isConfirmed) {
+            return;
+        }
+
+        $.ajax({
+            type: "GET",
+            url: "/payroll/send-slip",
+            data: { id: ids },
+            dataType: "json",
+            traditional: true,
+            success: function (response) {
+                Swal.fire({ text: response.message, icon: "info" });
+            },
+            error: function (response) {
+                Swal.fire({
+                    text: response.responseJSON?.message || gettext("Could not send the selected payslips."),
+                    icon: "error",
+                });
+            },
+        });
+    });
 }
 
 function payslipBulkDelete() {

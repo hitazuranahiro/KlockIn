@@ -57,13 +57,15 @@ working side by side, the CTC break down across the full width beneath them. On 
 
         <div class="flex flex-wrap items-center gap-2">
             <div class="flex items-center flex-wrap gap-2">
-                <a hx-confirm="{% trans 'Do you want to send the payslip by mail?' %}"
-                    hx-get="{% url 'send-slip' %}?id={{instance.id}}&view=individual-payslip"
-                    class="w-8 h-8 justify-center px-1 py-2 bg-[white]  rounded-md text-xs flex items-center gap-2  border border-brand-500 hover:border-brand-600 transition duration-300 cursor-pointer"
-                    title="{% trans 'Send via mail' %}">
-                    <img src="{% static 'klockin_theme/assets/img/icons/email1.svg' %}" alt="{% trans Mail %}"
-                        width="15" class="mt-[-1px]">
-                </a>
+                {% if perms.payroll.add_payslip and instance.is_released_to_employee %}
+                    <a hx-confirm="{% trans 'Do you want to send the payslip by mail?' %}"
+                        hx-get="{% url 'send-slip' %}?id={{instance.id}}&view=individual-payslip"
+                        class="w-8 h-8 justify-center px-1 py-2 bg-[white]  rounded-md text-xs flex items-center gap-2  border border-brand-500 hover:border-brand-600 transition duration-300 cursor-pointer"
+                        title="{% trans 'Send via mail' %}">
+                        <img src="{% static 'klockin_theme/assets/img/icons/email1.svg' %}" alt="{% trans Mail %}"
+                            width="15" class="mt-[-1px]">
+                    </a>
+                {% endif %}
                 <a title="{% trans 'Preview and download payslip' %}" href="{% url 'payslip-pdf' instance.id %}?configure=1"
                     class="w-8 h-8 justify-center bg-brand-600 text-white rounded-md text-xs flex items-center gap-2 hover:bg-brand-800 transition duration-300 {% if payslip.sent_to_employee %}sent-to-employee{% endif %}">
                     <img src="{% static 'klockin_theme/assets/img/icons/download.svg' %}" alt="{% trans 'Preview and download payslip' %}"

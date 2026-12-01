@@ -8,11 +8,11 @@ from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
 
-from base.methods import filter_own_records
 from klockin_views.cbv_methods import login_required
 from klockin_views.generic.cbv.views import HorillaTabContentShell, HorillaTabView
 from payroll.models.models import Payslip
 from payroll.models.payroll_batch import PayrollBatch
+from payroll.payslip_visibility import visible_payslips
 
 TABS_ROOT_ID = "payslipBatchContainer"
 
@@ -33,9 +33,7 @@ class PayslipsAndBatchesTabView(HorillaTabView):
             )
 
     def get_context_data(self, **kwargs):
-        payslips = filter_own_records(
-            self.request, Payslip.objects.all(), "payroll.view_payslip"
-        ).count()
+        payslips = visible_payslips(Payslip.objects.all(), self.request.user).count()
         self.tabs[0]["badge"] = payslips
         if len(self.tabs) > 1:
             self.tabs[1]["badge"] = PayrollBatch.objects.count()

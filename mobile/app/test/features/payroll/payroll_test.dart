@@ -7,11 +7,90 @@
 /// and must never be guessed.
 library;
 
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:klockin/core/api/api_failure.dart';
 import 'package:klockin/features/auth/data/auth_models.dart';
+import 'package:klockin/features/payroll/data/payroll_api.dart';
 import 'package:klockin/features/payroll/data/payroll_models.dart';
 
 void main() {
+  test(
+    'reopening payroll after reversal reloads the list and details',
+    () async {
+      var released = true;
+      final requests = <String>[];
+      final row = {
+        'id': 7,
+        'start_date': '2026-08-01',
+        'end_date': '2026-08-31',
+        'status': 'confirmed',
+      };
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              requests.add(request.path);
+              if (request.path == '/payroll/payslip/') {
+                handler.resolve(
+                  Response(
+                    requestOptions: request,
+                    data: {
+                      'results': [if (released) row],
+                      'next': null,
+                    },
+                  ),
+                );
+              } else if (released) {
+                handler.resolve(Response(requestOptions: request, data: row));
+              } else {
+                handler.reject(
+                  DioException(
+                    requestOptions: request,
+                    error: const ApiForbidden(),
+                  ),
+                );
+              }
+            },
+          ),
+        );
+      addTearDown(dio.close);
+      final container = ProviderContainer(
+        overrides: [payrollApiProvider.overrideWithValue(PayrollApi(dio))],
+      );
+      addTearDown(container.dispose);
+
+      final detailProvider = payslipProvider(7);
+      final listScreen = container.listen(payslipsProvider, (_, _) {});
+      final detailScreen = container.listen(detailProvider, (_, _) {});
+      expect((await container.read(payslipsProvider.future)).single.id, 7);
+      expect((await container.read(detailProvider.future)).summary.id, 7);
+
+      listScreen.close();
+      detailScreen.close();
+      await container.pump();
+      released = false;
+
+      container.listen(payslipsProvider, (_, _) {});
+      container.listen(detailProvider, (_, _) {});
+      expect(await container.read(payslipsProvider.future), isEmpty);
+      await expectLater(
+        container.read(detailProvider.future),
+        throwsA(isA<ApiForbidden>()),
+      );
+      expect(
+        requests,
+        unorderedEquals([
+          '/payroll/payslip/',
+          '/payroll/payslip/7',
+          '/payroll/payslip/',
+          '/payroll/payslip/7',
+        ]),
+      );
+    },
+  );
+
   group('money formatting', () {
     test('thousands are grouped', () {
       expect(const Money(86420).formatted, '86,420');

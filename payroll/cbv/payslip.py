@@ -36,6 +36,7 @@ from payroll.methods.methods import payslip_fields, save_payslip
 from payroll.methods.payroll_run import payroll_calculation
 from payroll.methods.tax_calc import TaxComputationError
 from payroll.models.models import Contract, Payslip
+from payroll.payslip_visibility import payslip_creation_status, visible_payslips
 
 
 @method_decorator(login_required, name="dispatch")
@@ -107,9 +108,7 @@ class PayslipList(HorillaListView):
         Return the queryset of Payslip objects based on user permissions.
         """
         queryset = super().get_queryset().select_related("payroll_batch")
-        if not self.request.user.has_perm("payroll.view_payslip"):
-            queryset = queryset.filter(employee_id__employee_user_id=self.request.user)
-        return queryset
+        return visible_payslips(queryset, self.request.user)
 
     model = Payslip
     filter_class = PayslipFilter
@@ -384,8 +383,7 @@ class PayslipRunList(PayslipList):
         base = self.model.objects.select_related("payroll_batch").filter(
             payroll_batch_id=self.request.resolver_match.kwargs["batch_id"]
         )
-        if not self.request.user.has_perm("payroll.view_payslip"):
-            base = base.filter(employee_id__employee_user_id=self.request.user)
+        base = visible_payslips(base, self.request.user)
         return HorillaListView.get_queryset(self, base, *args, **kwargs)
 
 
@@ -437,7 +435,7 @@ class PayslipBulkExport(TemplateView):
         Returns:
             Dict[str, Any]: Updated context dictionary containing export form and filter.
         """
-        payslip = Payslip.objects.all()
+        payslip = visible_payslips(Payslip.objects.all(), self.request.user)
         export_column = forms.PayslipExportColumnForm
         export_filter = PayslipFilter(queryset=payslip)
         context = super().get_context_data(**kwargs)
@@ -480,6 +478,7 @@ class PayrollCreateFormView(HorillaFormView):
         form valid function
         """
         if form.is_valid():
+            status = payslip_creation_status(self.request.user, self.request.GET.get("status"))
             employee = form.cleaned_data["employee_id"]
             start_date = form.cleaned_data["start_date"]
             end_date = form.cleaned_data["end_date"]
@@ -503,21 +502,22 @@ class PayrollCreateFormView(HorillaFormView):
                 **payslip_fields(
                     payslip_data,
                     employee,
-                    status=self.request.GET.get("status") or "draft",
+                    status=status,
                 )
             )
             form = forms.PayslipForm()
             messages.success(self.request, _("Payslip Saved"))
             payslip = payslip_data["instance"]
-            notify.send(
-                self.request.user.employee_get,
-                recipient=employee.employee_user_id,
-                verb=gettext_noop("Payslip has been generated for you."),
-                redirect=reverse(
-                    "view-created-payslip", kwargs={"payslip_id": payslip.pk}
-                ),
-                icon="close",
-            )
+            if payslip.is_released_to_employee:
+                notify.send(
+                    self.request.user.employee_get,
+                    recipient=employee.employee_user_id,
+                    verb=gettext_noop("Payslip has been generated for you."),
+                    redirect=reverse(
+                        "view-created-payslip", kwargs={"payslip_id": payslip.pk}
+                    ),
+                    icon="close",
+                )
             # form.save()
             return self.HttpResponse()
         return super().form_valid(form)
@@ -532,10 +532,7 @@ class PayrollTab(PayslipList):
     row_status_indications = []
 
     def get_queryset(self):
-        queryset = super().get_queryset()
-        pk = self.kwargs.get("pk")
-        queryset = self.model.objects.filter(employee_id=pk)
-        return queryset
+        return super().get_queryset().filter(employee_id=self.kwargs.get("pk"))
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
