@@ -330,14 +330,16 @@
                                 {% for attachment in attachments %}
                                     {% with extension=attachment.file.name|lower|slice:"-4:" %}
                                         <div class="relative fileItem">
-                                            <a
+                                            <button
+                                                type="button"
+                                                aria-label="{% blocktrans with filename=attachment %}Open attachment {{ filename }}{% endblocktrans %}"
                                                 class="me-2"
                                                 data-toggle="oh-modal-toggle"
                                                 data-target="#viewFileModal"
                                                 hx-target="#viewFile"
                                                 hx-get="{% url 'view-ticket-document' attachment.id %}"
                                             >
-                                                <div class="oh-helpdesk__icon">
+                                                <span class="oh-helpdesk__icon">
                                                     <span
                                                         title="{{ attachment }}"
                                                         class="
@@ -354,8 +356,8 @@
                                                         "
                                                     >
                                                     </span>
-                                                </div>
-                                            </a>
+                                                </span>
+                                            </button>
                                             {% include 'helpdesk/ticket/ticket_attachment_delete.html' %}
                                         </div>
                                     {% endwith %}
@@ -462,14 +464,16 @@
                                             {% if item.comment.comment_attachment.all %}
                                                 {% for attachment in item.comment.comment_attachment.all %}
                                                     {% with extension=attachment.file.name|lower|slice:"-4:" %}
-                                                        <a
+                                                        <button
+                                                            type="button"
+                                                            aria-label="{% blocktrans with filename=attachment %}Open attachment {{ filename }}{% endblocktrans %}"
                                                             class="me-2"
                                                             data-toggle="oh-modal-toggle"
                                                             data-target="#viewFileModal"
                                                             hx-target="#viewFile"
                                                             hx-get="{% url 'view-ticket-document' attachment.id %}"
                                                         >
-                                                            <div class="oh-helpdesk__icon bg-primary-50">
+                                                            <span class="oh-helpdesk__icon bg-primary-50">
                                                                 <span
                                                                     class="
                                                                         oh-file-icon
@@ -486,8 +490,8 @@
                                                                     title="{{ attachment }}"
                                                                 >
                                                                 </span>
-                                                            </div>
-                                                        </a>
+                                                            </span>
+                                                        </button>
                                                     {% endwith %}
                                                 {% endfor %}
                                             {% endif %}
@@ -795,7 +799,7 @@
 
             if (files.length > 0) {
                 $.each(files, function (index, file) {
-                    $fileNameList.append(`<li>${file.name}</li>`);
+                    $fileNameList.append($('<li>').text(file.name));
                 });
                 $fileNameList.removeClass('hidden');
             } else {

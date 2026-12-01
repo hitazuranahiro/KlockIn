@@ -26,20 +26,21 @@
         {% csrf_token %}
         <div class="border rounded-lg p-3">
             <div class="oh-input__group mb-2">
-                <label class="text-sm font-medium" for="objective">{% trans "Return Status" %}</label>
+                <label class="text-sm font-medium" for="{{ asset_return_form.return_status.id_for_label }}">{% trans "Return Status" %}</label>
                 {{ asset_return_form.return_status }}
+                {{ asset_return_form.return_status.errors }}
             </div>
             <div class="oh-input__group">
-                <label class="text-sm font-medium" for="objective">{% trans "Return Date" %}</label>
+                <label class="text-sm font-medium" for="{{ asset_return_form.return_date.id_for_label }}">{% trans "Return Date" %}</label>
                 {{ asset_return_form.return_date }}
                 {{ asset_return_form.return_date.errors }}
             </div>
             <div class="oh-input__group">
-                <label class="text-sm font-medium" for="objective">{% trans "Return Condition" %}</label>
+                <label class="text-sm font-medium" for="{{ asset_return_form.return_condition.id_for_label }}">{% trans "Return Condition" %}</label>
                 {{ asset_return_form.return_condition }}
             </div>
             <div class="oh-input__group">
-                <label class="text-sm font-medium" for="objective">{% trans "Return Condition Images" %}</label>
+                <label class="text-sm font-medium" for="{{ asset_return_form.return_images.id_for_label }}">{% trans "Return Condition Images" %}</label>
                 <br>
                 {{ asset_return_form.return_images }}
                 {{ asset_return_form.return_images.errors }}

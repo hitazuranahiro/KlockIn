@@ -523,6 +523,8 @@ class AssetReturnForm(ModelForm):
         """
         super().__init__(*args, **kwargs)
         self.fields["return_date"].initial = date.today()
+        self.fields["return_date"].required = True
+        self.fields["return_status"].required = True
 
         self.fields["return_images"] = MultipleFileField(
             label=_("Return Condition Images")

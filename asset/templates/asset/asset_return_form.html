@@ -21,23 +21,24 @@
         {% csrf_token %}
         <div class="oh-profile-section pt-0">
             <div class="oh-input__group">
-                <label class="oh-input__label" for="objective">
+                <label class="oh-input__label" for="{{ asset_return_form.return_status.id_for_label }}">
                     {{ asset_return_form.return_status.label }}</label>
                 {{ asset_return_form.return_status }}
+                {{ asset_return_form.return_status.errors }}
             </div>
             <div class="oh-input__group">
-                <label class="oh-input__label" for="objective">
+                <label class="oh-input__label" for="{{ asset_return_form.return_date.id_for_label }}">
                     {{ asset_return_form.return_date.label }}</label>
                 {{ asset_return_form.return_date }}
                 {{ asset_return_form.return_date.errors }}
             </div>
             <div class="oh-input__group">
-                <label class="oh-input__label" for="objective">
+                <label class="oh-input__label" for="{{ asset_return_form.return_condition.id_for_label }}">
                     {{ asset_return_form.return_condition.label }}</label>
                 {{ asset_return_form.return_condition }}
             </div>
             <div class="oh-input__group">
-                <label class="oh-input__label" for="objective">
+                <label class="oh-input__label" for="{{ asset_return_form.return_images.id_for_label }}">
                     {{ asset_return_form.return_images.label }}
                 </label>
                 {{ asset_return_form.return_images }}

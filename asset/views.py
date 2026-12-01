@@ -977,105 +977,82 @@ def asset_allocate_return_request(request, asset_id):
 @login_required
 @hx_request_required
 @permission_required(perm="asset.change_assetassignment")
+@transaction.atomic
 def asset_allocate_return(request, assignment_id):
-    """
-    View function to return asset.
-    Args:
-    - assignment_id: integer value representing the ID of the AssetAssignment
-      being returned
-    Returns:
-    - message of the return
-    """
-
-    asset_return_form = AssetReturnForm()
-    asset_allocation = AssetAssignment.objects.filter(id=assignment_id).first()
+    """Finalize the return once and update the recorded physical item's condition."""
+    allocations = AssetAssignment.objects.filter(pk=assignment_id)
+    if request.method == "POST":
+        allocations = (
+            AssetAssignment.objects.entire()
+            .filter(pk__in=allocations.values("pk"))
+            .select_for_update()
+        )
+    asset_allocation = allocations.first()
     if not asset_allocation:
         messages.error(request, _("Asset assignment not found."))
         return HorillaRedirect(request)
+    if asset_allocation.return_date or asset_allocation.return_status:
+        messages.info(request, _("This asset assignment has already been returned."))
+        return HorillaRedirect(request)
+
+    asset_return_form = AssetReturnForm()
     if request.method == "POST":
         asset_return_form = AssetReturnForm(request.POST, request.FILES)
-
         if asset_return_form.is_valid():
-            asset = asset_allocation.asset_id
-            asset_return_status = asset_return_form.cleaned_data["return_status"]
-            asset_return_date = asset_return_form.cleaned_data["return_date"]
-            asset_return_condition = asset_return_form.cleaned_data["return_condition"]
+            asset = Asset.objects.entire().select_for_update().get(
+                pk=asset_allocation.asset_id_id
+            )
+            item = asset_allocation.asset_item_id
+            if not item:
+                # Older allocations can lack an item. Use a unit that isn't
+                # linked to another active assignment, preferring one in use.
+                active_items = AssetAssignment.objects.filter(
+                    asset_id=asset, return_date__isnull=True, asset_item_id__isnull=False
+                ).values("asset_item_id")
+                unassigned_items = asset.asset_items.exclude(pk__in=active_items)
+                item = unassigned_items.filter(status="In use").first()
+                if not item:
+                    item = unassigned_items.filter(status="Available").first()
+
+            disposition = asset_return_form.cleaned_data["return_status"]
+            asset_allocation.return_date = asset_return_form.cleaned_data["return_date"]
+            asset_allocation.return_status = disposition
+            asset_allocation.return_condition = asset_return_form.cleaned_data[
+                "return_condition"
+            ]
+            asset_allocation.return_request = False
+            asset_allocation.asset_item_id = item
+            asset_allocation.save()
+
+            if item:
+                item.status = {
+                    "Healthy": "Available",
+                    "Minor damage": "Damaged",
+                    "Major damage": "Damaged",
+                    "Lost": "Lost",
+                }[disposition]
+                item.save()
+            photos = [
+                ReturnImages.objects.create(image=photo)
+                for photo in request.FILES.getlist("return_images")
+            ]
+            asset_allocation.return_images.add(*photos)
             AssetServiceRequest.objects.filter(
                 assignment_id=asset_allocation, status__in=["Requested", "In Progress"]
             ).update(status="Returned")
-            files = request.FILES.getlist("return_images")
-            attachments = []
-            context = {
-                "asset_return_form": asset_return_form,
-                "assignment_id": assignment_id,
-            }
-            if asset_return_status == "Healthy":
-                asset_allocation.return_date = asset_return_date
-                asset_allocation.return_status = asset_return_status
-                asset_allocation.return_condition = asset_return_condition
-                asset_allocation.return_request = False
-                asset_allocation.save()
-                if asset_allocation.asset_item_id_id:
-                    asset_item = asset_allocation.asset_item_id
-                    asset_item.status = "Available"
-                    asset_item.save()
-                if request.FILES:
-                    for file in files:
-                        attachment = ReturnImages()
-                        attachment.image = file
-                        attachment.save()
-                        attachments.append(attachment)
-                    asset_allocation.return_images.add(*attachments)
-                active_count = AssetAssignment.objects.filter(
-                    asset_id=asset, return_date__isnull=True
-                ).count()
-                if active_count < asset.quantity:
-                    asset.asset_status = "Available"
-                else:
-                    asset.asset_status = "In use"
-                asset.save()
-                messages.success(request, _("Asset Returned Successfully..."))
-                return HorillaRedirect(request)
-            asset_allocation.return_date = asset_return_date
-            asset_allocation.return_status = asset_return_status
-            asset_allocation.return_condition = asset_return_condition
-            asset_allocation.save()
-            if asset_return_status == "Lost" and asset_allocation.asset_item_id_id:
-                # A lost unit is gone for good, so it must not stay "In use"
-                asset_item = asset_allocation.asset_item_id
-                asset_item.status = "Lost"
-                asset_item.save()
-            if request.FILES:
-                for file in files:
-                    attachment = ReturnImages()
-                    attachment.image = file
-                    attachment.save()
-                    attachments.append(attachment)
-                asset_allocation.return_images.add(*attachments)
-            if asset.quantity > 1:
-                # Damaged unit removed from pool; reduce serviceable quantity
-                asset.quantity = asset.quantity - 1
-                active_count = AssetAssignment.objects.filter(
-                    asset_id=asset, return_date__isnull=True
-                ).count()
-                if asset.quantity == 0:
-                    asset.asset_status = "Not-Available"
-                elif active_count < asset.quantity:
-                    asset.asset_status = "Available"
-                else:
-                    asset.asset_status = "In use"
-            else:
-                asset.asset_status = "Not-Available"
-            asset.save()
-            messages.info(request, _("Asset Return Successful!."))
+            messages.success(request, _("Asset returned successfully."))
             return HorillaRedirect(request)
-    context = {
-        "asset_return_form": asset_return_form,
-        "assignment_id": assignment_id,
-        "asset_id": asset_allocation.asset_id_id,
-    }
-    context["asset_alocation"] = asset_allocation
-    return render(request, "asset/asset_return_form.html", context)
+
+    return render(
+        request,
+        "asset/asset_return_form.html",
+        {
+            "asset_return_form": asset_return_form,
+            "assignment_id": assignment_id,
+            "asset_id": asset_allocation.asset_id_id,
+            "asset_allocation": asset_allocation,
+        },
+    )
 
 
 def filter_pagination_asset_request_allocation(request):

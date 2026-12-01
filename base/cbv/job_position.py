@@ -14,7 +14,11 @@ from django.utils.translation import gettext_lazy as _
 from base.filters import DepartmentViewFilter
 from base.forms import JobPositionForm
 from base.models import Department, JobPosition
-from klockin_views.cbv_methods import login_required, permission_required
+from klockin_views.cbv_methods import (
+    AddOrChangePermissionMixin,
+    login_required,
+    permission_required,
+)
 from klockin_views.generic.cbv.views import (
     HorillaDetailedView,
     HorillaFormView,
@@ -111,13 +115,14 @@ class JobPositionDetailView(HorillaDetailedView):
 
 
 @method_decorator(login_required, name="dispatch")
-@method_decorator(permission_required(perm="base.view_jobposition"), name="dispatch")
-class JobPositionCreateForm(HorillaFormView):
+class JobPositionCreateForm(AddOrChangePermissionMixin, HorillaFormView):
     """
     form view for creating job position in settings
     """
 
     model = JobPosition
+    add_perm = "base.add_jobposition"
+    change_perm = "base.change_jobposition"
     form_class = JobPositionForm
     new_display_title = _("Create Job Position")
 
