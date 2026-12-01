@@ -254,6 +254,8 @@ class CompanyMiddleware:
                 request,
                 _("This account needs a linked employee profile. Ask your administrator to finish setup."),
             )
+            if request.headers.get("HX-Request"):
+                return HttpResponse(status=204, headers={"HX-Refresh": "true"})
             return redirect("login")
         user_company_id = getattr(
             getattr(user, "employee_work_info", None), "company_id", None
