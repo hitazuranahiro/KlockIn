@@ -132,6 +132,7 @@ class SignInResult {
     required this.capabilities,
     required this.geoFencingEnabled,
     required this.faceDetectionEnabled,
+    this.requiresCompany = false,
   });
 
   final String accessToken;
@@ -140,6 +141,9 @@ class SignInResult {
   final Capabilities capabilities;
   final bool geoFencingEnabled;
   final bool faceDetectionEnabled;
+
+  /// Earlier servers issued a token even when explicitly reporting no company.
+  final bool requiresCompany;
 
   /// Whether this server carries the mobile API this app is built against.
   ///
@@ -174,6 +178,8 @@ class SignInResult {
       ),
       geoFencingEnabled: json['geo_fencing'] == true,
       faceDetectionEnabled: json['face_detection'] == true,
+      requiresCompany:
+          json.containsKey('company_id') && json['company_id'] == null,
     );
   }
 }

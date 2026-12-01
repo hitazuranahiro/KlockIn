@@ -58,7 +58,23 @@ final class ApiForbidden extends ApiFailure {
 final class ApiDeviceMismatch extends ApiFailure {
   const ApiDeviceMismatch()
     : super(
-        'This account is linked to another device. Ask your HR admin to reset the linked device.',
+        'Use your previously linked device, or ask a KlockIN administrator to reset the mobile device link.',
+      );
+}
+
+/// Valid credentials, but this account has no active employee profile.
+final class ApiEmployeeRequired extends ApiFailure {
+  const ApiEmployeeRequired()
+    : super(
+        'Mobile sign-in needs an active employee profile. Ask a KlockIN administrator to link one to this account.',
+      );
+}
+
+/// Valid temporary password, which must be changed before using mobile.
+final class ApiPasswordChangeRequired extends ApiFailure {
+  const ApiPasswordChangeRequired()
+    : super(
+        'On the workplace sign-in page, use your username and temporary password to choose a new password. Then sign in to this app with the new password.',
       );
 }
 
@@ -67,7 +83,7 @@ final class ApiDeviceMismatch extends ApiFailure {
 final class ApiNoCompany extends ApiFailure {
   const ApiNoCompany([
     super.message =
-        'This account is not assigned to a company. Ask your HR admin to set one.',
+        'Ask a KlockIN administrator to assign a company to your employee profile.',
   ]);
 }
 

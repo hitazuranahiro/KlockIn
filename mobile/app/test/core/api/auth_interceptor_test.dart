@@ -38,9 +38,16 @@ class FakeTokenStore implements TokenStore {
 /// Stands in for the server. Counts refreshes so the single-flight guard can
 /// be asserted rather than assumed.
 class FakeServer {
-  FakeServer({this.refreshSucceeds = true, this.onProtected});
+  FakeServer({
+    this.refreshSucceeds = true,
+    this.passwordChangeRequired = false,
+    this.refreshRequiresPasswordChange = false,
+    this.onProtected,
+  });
 
   final bool refreshSucceeds;
+  final bool passwordChangeRequired;
+  final bool refreshRequiresPasswordChange;
   final void Function()? onProtected;
   int refreshCalls = 0;
   int protectedCalls = 0;
@@ -60,6 +67,14 @@ class _Adapter implements HttpClientAdapter {
   @override
   void close({bool force = false}) {}
 
+  ResponseBody _passwordChangeRequired() => ResponseBody.fromString(
+    '{"code":"password_change_required"}',
+    403,
+    headers: {
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    },
+  );
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -69,6 +84,8 @@ class _Adapter implements HttpClientAdapter {
     if (options.path.contains('/auth/refresh/')) {
       server.refreshCalls++;
       await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (server.refreshRequiresPasswordChange)
+        return _passwordChangeRequired();
       if (!server.refreshSucceeds) {
         return ResponseBody.fromString(
           '{"detail":"invalid"}',
@@ -91,6 +108,7 @@ class _Adapter implements HttpClientAdapter {
     server.onProtected?.call();
     final auth = options.headers['Authorization'] as String?;
     if (auth != null) server.tokensSeen.add(auth);
+    if (server.passwordChangeRequired) return _passwordChangeRequired();
 
     // The first token is expired; the rotated one is accepted.
     final expired = auth == null || auth.endsWith('access-1');
@@ -210,6 +228,93 @@ void main() {
     expect(server.refreshCalls, 1, reason: 'one attempt, then give up');
     expect(await store.read(), isNull, reason: 'the dead session is cleared');
   });
+
+  for (final onRefresh in [false, true]) {
+    test(
+      'temporary-password gate returns foreground to sign-in (refresh=$onRefresh)',
+      () async {
+        final store = FakeTokenStore(seed());
+        final server = FakeServer(
+          passwordChangeRequired: !onRefresh,
+          refreshRequiresPasswordChange: onRefresh,
+        );
+        var lost = 0;
+        final dio = buildClient(server, store, onSessionLost: () => lost++);
+
+        await expectLater(
+          dio.get<dynamic>('/anything'),
+          throwsA(isA<DioException>()),
+        );
+
+        expect(lost, 1);
+        expect(server.refreshCalls, onRefresh ? 1 : 0);
+        expect(await store.read(), isNull);
+      },
+    );
+  }
+
+  test(
+    'a temporary-password response cannot sign out a newer session',
+    () async {
+      final requested = Completer<void>();
+      final release = Completer<void>();
+      final store = FakeTokenStore(seed());
+      final lock = MemorySessionLock();
+      final signInAgain = lock.run(() async {
+        await release.future;
+        await store.write(
+          seed().copyWith(
+            accessToken: 'new-access',
+            refreshToken: 'new-refresh',
+          ),
+        );
+      });
+      final server = FakeServer(
+        passwordChangeRequired: true,
+        onProtected: requested.complete,
+      );
+      final dio = buildClient(
+        server,
+        store,
+        onSessionLost: () => fail('Lost the newer session'),
+        lock: lock,
+      );
+
+      final handled = expectLater(
+        dio.get<dynamic>('/anything'),
+        throwsA(isA<DioException>()),
+      );
+      await requested.future;
+      release.complete();
+      await signInAgain;
+      await handled;
+
+      expect((await store.read())?.accessToken, 'new-access');
+    },
+  );
+
+  test(
+    'a background temporary-password gate preserves its saved session',
+    () async {
+      final store = FakeTokenStore(seed());
+      final server = FakeServer(passwordChangeRequired: true);
+      final dio = buildClient(
+        server,
+        store,
+        onSessionLost: () => fail('Worker signed out foreground'),
+      );
+
+      await expectLater(
+        dio.post<dynamic>(
+          '/anything',
+          options: Options(extra: {AuthInterceptor.backgroundRequestKey: true}),
+        ),
+        throwsA(isA<DioException>()),
+      );
+      expect(server.refreshCalls, 0);
+      expect((await store.read())?.refreshToken, 'refresh-1');
+    },
+  );
 
   test(
     'a background 401 refreshes and replays with rotated credentials',

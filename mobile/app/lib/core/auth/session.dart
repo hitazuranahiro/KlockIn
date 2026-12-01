@@ -45,16 +45,37 @@ final sessionLockProvider = Provider<SessionLock>((ref) => makeSessionLock());
 final profileStoreProvider = Provider<ProfileStore>((ref) => ProfileStore());
 
 final apiClientProvider = Provider<ApiClient>((ref) {
-  return ApiClient(
+  // Every private data provider watches this client. Recreate it on an
+  // account change so those providers reload instead of retaining old data.
+  final account = ref.watch(
+    sessionProvider.select(
+      (session) => session == null
+          ? null
+          : (host: session.host, employeeId: session.user.id),
+    ),
+  );
+  final client = ApiClient(
     tokenStore: ref.watch(tokenStoreProvider),
     sessionLock: ref.watch(sessionLockProvider),
-    onSessionLost: () => ref.read(sessionProvider.notifier).expire(),
+    onSessionLost: () {
+      if (ref.mounted) ref.read(sessionProvider.notifier).expire();
+    },
   );
+  if (account != null) client.useSession(account.host, account.employeeId);
+  ref.onDispose(client.close);
+  return client;
 });
 
-final authApiProvider = Provider<AuthApi>(
-  (ref) => AuthApi(ref.watch(apiClientProvider)),
-);
+final authApiProvider = Provider<AuthApi>((ref) {
+  // Sign-in runs inside the session controller before a session exists.
+  // These requests send no saved credentials and do not depend on that state.
+  final client = ApiClient(
+    tokenStore: ref.watch(tokenStoreProvider),
+    onSessionLost: () {},
+  );
+  ref.onDispose(client.close);
+  return AuthApi(client);
+});
 
 final sessionProvider = NotifierProvider<SessionController, Session?>(
   SessionController.new,
@@ -103,6 +124,8 @@ class SessionController extends Notifier<Session?> {
     // that reports no version at all still reaches here. Credentials were
     // correct; the server simply cannot support the app. Nothing is stored,
     // so this leaves no half-session behind.
+    if (result.user.id <= 0) throw const ApiEmployeeRequired();
+    if (result.requiresCompany) throw const ApiNoCompany();
     if (!result.hasMobileApi) {
       throw const ApiIncompatibleServer(
         'The KlockIN server is missing required mobile account information. '
@@ -118,18 +141,25 @@ class SessionController extends Notifier<Session?> {
       faceDetectionEnabled: result.faceDetectionEnabled,
     );
     await ref.read(sessionLockProvider).run(() async {
+      final tokens = ref.read(tokenStoreProvider);
+      final session = StoredSession(
+        host: host,
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        employeeId: result.user.id,
+      );
+      await tokens.write(session);
+      final saved = await tokens.read();
+      if (saved == null ||
+          saved.host != session.host ||
+          saved.employeeId != session.employeeId ||
+          saved.accessToken != session.accessToken ||
+          saved.refreshToken != session.refreshToken) {
+        throw const ApiUnknown(
+          'This device could not save your sign-in securely. Reopen KlockIN and try again.',
+        );
+      }
       await ref.read(profileStoreProvider).write(profile);
-      await ref
-          .read(tokenStoreProvider)
-          .write(
-            StoredSession(
-              host: host,
-              accessToken: result.accessToken,
-              refreshToken: result.refreshToken,
-              employeeId: result.user.id,
-            ),
-          );
-      ref.read(apiClientProvider).useHost(host);
       state = _sessionFrom(host, profile);
     });
   }
@@ -150,8 +180,6 @@ class SessionController extends Notifier<Session?> {
       state = null;
       return;
     }
-
-    ref.read(apiClientProvider).useHost(stored.host);
 
     if (attendanceOnly) {
       final employeeId = stored.employeeId;
@@ -174,7 +202,7 @@ class SessionController extends Notifier<Session?> {
       // draw. Home fetches what it needs anyway.
       state = Session(
         host: stored.host,
-        user: const SignedInUser(id: 0, fullName: ''),
+        user: SignedInUser(id: stored.employeeId ?? 0, fullName: ''),
         capabilities: Capabilities.empty,
         isCleartext: stored.host.startsWith('http://'),
         geoFencingEnabled: false,

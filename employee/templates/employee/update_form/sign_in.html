@@ -1,0 +1,22 @@
+{% load i18n %}
+{% if can_manage_login %}
+    <div class="oh-profile-section__card mb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <h2 class="h6 mb-1">{% trans "Sign-in account" %}</h2>
+            {% if form.instance.employee_user_id_id %}
+                <div>{% trans "Username" %} <strong>{{ form.instance.employee_user_id.get_username }}</strong></div>
+            {% endif %}
+            {% if not form.instance.employee_user_id_id %}
+                <p class="mb-0">{% trans "This employee needs a sign-in account." %}</p>
+            {% elif not form.instance.employee_user_id.has_usable_password %}
+                <p class="mb-0">{% trans "Waiting for password setup" %}</p>
+            {% elif form.instance.employee_user_id.is_new_employee %}
+                <p class="mb-0">{% trans "A password change is required on the web" %}</p>
+            {% endif %}
+            {% if not form.instance.get_company %}
+                <p class="mb-0">{% trans "Assign a company in Work Info before this employee uses the mobile app." %}</p>
+            {% endif %}
+        </div>
+        <a href="{% url 'employee-set-sign-in-password' obj_id %}" class="oh-btn oh-btn--light-bkg">{% trans "Set sign-in password" %}</a>
+    </div>
+{% endif %}

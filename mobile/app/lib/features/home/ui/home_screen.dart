@@ -86,7 +86,7 @@ class HomeScreen extends ConsumerWidget {
   ///   error, no data -> explain it, and offer a way out
   ///   neither        -> genuine first load, so skeletons
   Widget _body(WidgetRef ref, AsyncValue<HomeData> home) {
-    final data = home.value;
+    final data = home.asData?.value;
     if (data != null) return _HomeBody(key: ValueKey(data.user.id), data: data);
 
     final error = home.error;
@@ -111,8 +111,8 @@ class _OfflineAttendance extends ConsumerWidget {
         ? ref.watch(confirmedWorkProvider(punchQueueAccount(session))).value
         : null;
     final recent = ref.watch(recentPunchesProvider);
-    final latest = recent.value
-        ?.where((punch) => punch.state != PunchSyncState.rejected)
+    final latest = recent.asData?.value
+        .where((punch) => punch.state != PunchSyncState.rejected)
         .firstOrNull;
 
     Future<void> openPunch(bool isClockingIn) async {
@@ -267,8 +267,9 @@ class _OfflineWorkedHoursState extends ConsumerState<_OfflineWorkedHours>
         'Confirmed worked hours are unavailable for this workday.',
       );
     }
-    final asOf = DateFormat('d MMM yyyy, HH:mm')
-        .format(snapshot.confirmedAtSiteTime);
+    final asOf = DateFormat(
+      'd MMM yyyy, HH:mm',
+    ).format(snapshot.confirmedAtSiteTime);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -403,7 +404,7 @@ class _HomeBodyState extends ConsumerState<_HomeBody>
   Widget build(BuildContext context) {
     final data = widget.data;
     final recent = supportsOfflinePunches
-        ? ref.watch(recentPunchesProvider).value
+        ? ref.watch(recentPunchesProvider).asData?.value
         : null;
     final local = recent
         ?.where(
@@ -584,8 +585,9 @@ class _HomeAppBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: PlatformChrome.appBarPaddingOf(context)
-          .copyWith(left: AppSpace.screen, right: AppSpace.screen),
+      padding: PlatformChrome.appBarPaddingOf(
+        context,
+      ).copyWith(left: AppSpace.screen, right: AppSpace.screen),
       child: Row(
         children: [
           const KlockInMarkTile(),
@@ -760,7 +762,7 @@ class _ApprovalsBand extends ConsumerWidget {
 
     // A server before PR #3407 has no pending_approvals field at all --
     // fall back to counting the full inbox client-side, as this always did.
-    final inbox = ref.watch(approvalsProvider).value;
+    final inbox = ref.watch(approvalsProvider).asData?.value;
     if (inbox == null || inbox.items.isEmpty) return const SizedBox.shrink();
     return _band(context, count: inbox.items.length, subtitle: inbox.summary());
   }

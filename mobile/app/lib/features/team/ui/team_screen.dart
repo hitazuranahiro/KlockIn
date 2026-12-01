@@ -25,7 +25,8 @@ class TeamScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final team = ref.watch(teamTodayProvider);
-    final pending = ref.watch(approvalsProvider).value?.items.length ?? 0;
+    final pending =
+        ref.watch(approvalsProvider).asData?.value.items.length ?? 0;
 
     return Scaffold(
       backgroundColor: AppColors.bg,

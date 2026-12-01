@@ -222,13 +222,7 @@ def login_required(view_func):
     def wrapped_view(request, *args, **kwargs):
         path = request.path
         login_url = reverse("login")
-        try:
-            query_string = urlencode(request.GET)
-        except:
-            query_string = None
-        redirect_url = f"{login_url}?next={request.path}"
-        if query_string:
-            redirect_url += f"&{query_string}"
+        redirect_url = f"{login_url}?{urlencode({'next': request.get_full_path()})}"
 
         employee = getattr(request.user, "employee_get", None)
 

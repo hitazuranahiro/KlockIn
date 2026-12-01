@@ -52,7 +52,7 @@ class AnnouncementsScreen extends ConsumerWidget {
   }
 
   Widget _body(WidgetRef ref, AsyncValue<List<Announcement>> feed) {
-    final data = feed.value;
+    final data = feed.asData?.value;
     if (data != null) return _Feed(announcements: data);
 
     final error = feed.error;
@@ -206,7 +206,7 @@ class AnnouncementDetailScreen extends ConsumerWidget {
   }
 
   Widget _body(WidgetRef ref, AsyncValue<Announcement> announcement) {
-    final data = announcement.value;
+    final data = announcement.asData?.value;
     if (data != null) return _Detail(announcement: data);
 
     final error = announcement.error;

@@ -45,7 +45,7 @@ class LeaveScreen extends ConsumerWidget {
   }
 
   Widget _body(WidgetRef ref, AsyncValue<LeaveOverview> overview) {
-    final data = overview.value;
+    final data = overview.asData?.value;
     if (data != null) return _LeaveBody(data: data);
 
     final error = overview.error;

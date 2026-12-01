@@ -130,16 +130,11 @@ class EmployeeProfileView(HorillaProfileView):
                     "attrs": """onclick="$('#reset-button').click();" """,
                 },
                 {
-                    "title": _("Reset Password"),
+                    "title": _("Set sign-in password"),
                     "src": f"/{settings.STATIC_URL}images/ui/key.png",
-                    "accessibility": "employee.cbv.accessibility.admin_reset_password_accessibility",
+                    "accessibility": "employee.cbv.accessibility.set_sign_in_password_accessibility",
                     "attrs": f"""
-                        href="#"
-                        hx-post="{reverse('employee-reset-password-admin', args=[pk])}"
-                        hx-target="#genericModalBody"
-                        hx-swap="innerHTML"
-                        hx-confirm="{_('This will immediately invalidate the current password. Continue?')}"
-                        hx-on::after-request="if (event.detail.successful) document.getElementById('genericModal').classList.add('oh-modal--show')"
+                        href="{reverse('employee-set-sign-in-password', args=[pk])}"
                     """,
                 },
                 {

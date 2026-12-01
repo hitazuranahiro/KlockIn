@@ -29,8 +29,8 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.admin.models import CHANGE, LogEntry
 from django.core.cache import cache
-from django.core.exceptions import ObjectDoesNotExist
-from django.db import models, transaction
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import IntegrityError, models, transaction
 from django.db.models import F, ProtectedError, Q
 from django.db.models.query import QuerySet
 from django.forms import DateInput, HiddenInput, Select
@@ -45,6 +45,7 @@ from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext_noop
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
 
 from accessibility.decorators import enter_if_accessible
@@ -77,6 +78,7 @@ from base.models import (
     WorkTypeRequest,
 )
 from base.views import generate_error_report
+from employee.cbv.accessibility import can_manage_employee_login
 from employee.cbv.document_request import htmx_refresh_document_request_container
 from employee.filters import DocumentRequestFilter, EmployeeFilter, EmployeeReGroup
 from employee.forms import (
@@ -85,11 +87,13 @@ from employee.forms import (
     BulkUpdateFieldForm,
     EmployeeBankDetailsForm,
     EmployeeBankDetailsUpdateForm,
+    EmployeeCreationForm,
     EmployeeExportExcelForm,
     EmployeeForm,
     EmployeeGeneralSettingPrefixForm,
     EmployeeNoteForm,
     EmployeeTagForm,
+    EmployeeTemporaryPasswordForm,
     EmployeeWorkInformationForm,
     EmployeeWorkInformationUpdateForm,
     excel_columns,
@@ -1650,14 +1654,13 @@ def employee_view_new(request):
     """
     This method is used to render form to create a new employee.
     """
-    form = EmployeeForm()
-    work_form = EmployeeWorkInformationForm()
-    bank_form = EmployeeBankDetailsForm()
-    filter_obj = EmployeeFilter(queryset=Employee.objects.all())
     return render(
         request,
         "employee/create_form/form_view.html",
-        {"form": form, "work_form": work_form, "bank_form": bank_form, "f": filter_obj},
+        {
+            "form": EmployeeCreationForm(request),
+            "password_form": EmployeeTemporaryPasswordForm(HorillaUser(), optional=True),
+        },
     )
 
 
@@ -1833,6 +1836,9 @@ def employee_view_update(request, obj_id, **kwargs):
                 "bank_form": bank_form,
                 "work_info_history": work_info_history,
                 "container_mode": container_mode,
+                "can_manage_login": can_manage_employee_login(
+                    request, employee, allow_unlinked=True,
+                ),
                 "active_tab": active_tab,
                 "back_url": back_url,
             },
@@ -1957,59 +1963,89 @@ def remove_own_profile_image(request):
 
 
 @login_required
+@permission_required("employee.add_employee")
+@require_http_methods(["POST"])
+@csrf_protect
+@never_cache
+@sensitive_post_parameters("new_password1", "new_password2")
+@sensitive_variables("password", "password_form")
+def employee_create_personal_info(request):
+    form = EmployeeCreationForm(request, request.POST, request.FILES)
+    valid_employee = form.is_valid()
+    candidate = HorillaUser(
+        username=form.cleaned_data.get("email", ""),
+        email=form.cleaned_data.get("email", ""),
+        first_name=form.cleaned_data.get("employee_first_name", ""),
+        last_name=form.cleaned_data.get("employee_last_name") or "",
+    )
+    password_form = EmployeeTemporaryPasswordForm(candidate, request.POST, optional=True)
+    if password_form.is_valid() and valid_employee:
+        password = password_form.cleaned_data.get("new_password1")
+        try:
+            with transaction.atomic():
+                employee = form.save()
+                EmployeeWorkInformation.objects.filter(employee_id=employee).update(
+                    company_id=form.cleaned_data["company"],
+                )
+
+                user = employee.employee_user_id
+                if password:
+                    user.set_password(password)
+                else:
+                    user.set_unusable_password()
+                user.save(update_fields=["password"])
+        except ValidationError as error:
+            if hasattr(error, "error_dict"):
+                for name, errors in error.error_dict.items():
+                    form.add_error(name if name in form.fields else None, errors)
+            else:
+                form.add_error(None, error)
+        except IntegrityError:
+            if not Employee.objects.entire().filter(email__iexact=candidate.email).exists():
+                raise
+            form.add_error("email", _("An employee with this email already exists."))
+        else:
+            messages.success(
+                request,
+                _("Employee added. Sign-in username: %(username)s.")
+                % {"username": user.get_username()},
+            )
+            if password:
+                messages.info(
+                    request,
+                    _("Share the temporary password privately. The employee must change it on the web before using the mobile app."),
+                )
+            elif send_employee_invitation(employee, request.get_host(), request.is_secure()):
+                messages.success(request, _("Password setup invitation sent."))
+            else:
+                messages.warning(
+                    request,
+                    _("Invitation not sent. Set a temporary password from the employee record or resend the invitation after mail is configured."),
+                )
+            if request.user.has_perm("employee.change_employee"):
+                return redirect("employee-view-update", obj_id=employee.pk)
+            return redirect("employee-view-new")
+
+    return render(
+        request,
+        "employee/create_form/form_view.html",
+        {"form": form, "password_form": password_form},
+    )
+
+
+@login_required
 @manager_can_enter("employee.change_employee")
 @require_http_methods(["POST"])
-def employee_create_update_personal_info(request, obj_id=None):
-    """
-    This method is used to update employee's personal info.
-    """
-    # manager_can_enter admits anyone who manages anybody. Creating an employee
-    # (and sending the invitation) needs the add permission; updating one is
-    # limited to the caller's reports, themselves, or a holder of the permission.
-    if obj_id is None:
-        if not request.user.has_perm("employee.add_employee"):
-            return handle_no_permission(request)
-    elif not employees_in_scope(
+def employee_create_update_personal_info(request, obj_id):
+    """Update personal information for employees within the caller's scope."""
+    if not employees_in_scope(
         request, [obj_id], "employee.change_employee", include_self=True
     ):
         return handle_no_permission(request)
-    employee = Employee.objects.filter(id=obj_id).first()
+    employee = get_object_or_404(Employee, id=obj_id)
     form = EmployeeForm(request.POST, request.FILES, instance=employee)
     if form.is_valid():
         form.save()
-        if obj_id is None:
-            # Saving an employee creates an empty work information row; put the
-            # company the user is working in on it (None when "All companies"
-            # is selected), or the employee has no company until someone edits
-            # it, and drops out of the company-filtered lists.
-            company = get_session_company(request)
-            if company:
-                EmployeeWorkInformation.objects.filter(
-                    employee_id=form.instance, company_id__isnull=True
-                ).update(company_id=company)
-            messages.success(request, _("New Employee Added."))
-            if send_employee_invitation(
-                form.instance, request.get_host(), request.is_secure()
-            ):
-                messages.success(
-                    request,
-                    _("Invitation sent to %(employee)s.") % {"employee": form.instance},
-                )
-            form = EmployeeForm(request.POST, instance=form.instance)
-            work_form = EmployeeWorkInformationForm(
-                instance=EmployeeWorkInformation.objects.filter(
-                    employee_id=form.instance
-                ).first()
-            )
-            bank_form = EmployeeBankDetailsForm(
-                instance=EmployeeBankDetails.objects.filter(
-                    employee_id=form.instance
-                ).first()
-            )
-            return redirect(
-                f"/employee/employee-view-update/{form.instance.id}/",
-                data={"form": form, "work_form": work_form, "bank_form": bank_form},
-            )
         return HttpResponse(
             """
                 <div class="oh-alert-container">
@@ -2017,24 +2053,9 @@ def employee_create_update_personal_info(request, obj_id=None):
                         Personal Info updated
                     </div>
                 </div>
-
-        """
+            """
         )
-    if obj_id is None:
-        return render(
-            request,
-            "employee/create_form/form_view.html",
-            {
-                "form": form,
-            },
-        )
-    errors = "\n".join(
-        [
-            f"<li>{form.fields.get(field, field).label}: {', '.join(errors)}</li>"
-            for field, errors in form.errors.items()
-        ]
-    )
-    return HttpResponse(f'<ul class="alert alert-danger">{errors}</ul>')
+    return HttpResponse(form.errors.as_ul())
 
 
 @login_required
@@ -2472,28 +2493,79 @@ def employee_bulk_archive(request):
     return with_bulk_result(JsonResponse({"message": "Success"}), done, failed)
 
 
-def _may_reset_employee_password(actor, target):
-    if actor.is_superuser:
-        return True
-    if target.is_staff or target.is_superuser or target.has_perm("auth.change_group"):
-        return False
-    return not target.company_group_assignments.filter(
-        group__permissions__content_type__app_label="auth",
-        group__permissions__codename="change_group",
-    ).exists()
-
-
 @transaction.atomic
-def _issue_employee_password(actor, user):
-    password = generate_random_password()
+@sensitive_variables("password")
+def _issue_employee_password(actor, user, password=None):
+    password = password or generate_random_password()
     user.set_password(password)
     user.is_new_employee = True
     user.save(update_fields=["password", "is_new_employee"])
     LogEntry.objects.log_actions(
-        user_id=actor.pk, queryset=[user], action_flag=CHANGE,
+        user_id=actor.pk,
+        queryset=[user],
+        action_flag=CHANGE,
         change_message="Reset employee password.",
     )
     return password
+
+
+@transaction.atomic
+@sensitive_variables("password")
+def _set_employee_sign_in_password(request, employee, password=None):
+    current = get_object_or_404(Employee._base_manager.select_for_update(), pk=employee.pk)
+    if not can_manage_employee_login(request, current, allow_unlinked=True):
+        raise PermissionDenied
+    user = current.employee_user_id or current.ensure_login_account()
+    employee.employee_user_id = user
+    return _issue_employee_password(request.user, user, password)
+
+
+@login_required
+@permission_required("employee.change_employee")
+@require_http_methods(["GET", "POST"])
+@csrf_protect
+@never_cache
+@sensitive_post_parameters("new_password1", "new_password2")
+@sensitive_variables("form", "generated_password")
+def employee_set_sign_in_password(request, emp_id):
+    employee = get_object_or_404(
+        Employee.objects.select_related("employee_user_id", "employee_work_info"),
+        id=emp_id,
+    )
+    if not can_manage_employee_login(request, employee, allow_unlinked=True):
+        return handle_no_permission(request)
+
+    user = employee.employee_user_id or HorillaUser(
+        username=employee.email,
+        email=employee.email,
+        first_name=employee.employee_first_name,
+        last_name=employee.employee_last_name or "",
+    )
+    data = request.POST if request.method == "POST" else None
+    form = EmployeeTemporaryPasswordForm(user, data)
+    generated_password = None
+    if request.method == "POST":
+        if request.POST.get("password_action") == "generate":
+            generated_password = _set_employee_sign_in_password(request, employee)
+        elif form.is_valid():
+            _set_employee_sign_in_password(
+                request, employee, form.cleaned_data["new_password1"]
+            )
+            messages.success(
+                request,
+                _("Temporary password saved. The employee must change it on the web before using the mobile app."),
+            )
+            return redirect("employee-set-sign-in-password", emp_id=emp_id)
+
+    return render(
+        request,
+        "employee/set_sign_in_password.html",
+        {
+            "employee": employee,
+            "form": form,
+            "generated_password": generated_password,
+        },
+    )
 
 
 @login_required
@@ -2501,21 +2573,14 @@ def _issue_employee_password(actor, user):
 @require_http_methods(["POST"])
 @csrf_protect
 @never_cache
+@sensitive_variables("password", "results")
 def employee_reset_password_admin(request, emp_id):
     """Issue a temporary password and show it once to the requesting administrator."""
     employee = get_object_or_404(Employee, id=emp_id)
-    results = []
-    user = employee.employee_user_id
-    if user == request.user:
-        messages.warning(
-            request,
-            _("You can't reset your own password here. Use Change Password in your profile menu."),
-        )
-    elif user and not _may_reset_employee_password(request.user, user):
-        return JsonResponse({"error": "A superuser must reset this account."}, status=403)
-    elif user:
-        password = _issue_employee_password(request.user, user)
-        results.append({"employee": employee, "password": password})
+    if not can_manage_employee_login(request, employee):
+        return JsonResponse({"error": _("You cannot reset this account.")}, status=403)
+    password = _issue_employee_password(request.user, employee.employee_user_id)
+    results = [{"employee": employee, "password": password}]
     return render(request, "employee/reset_password_result.html", {"results": results})
 
 
@@ -2524,6 +2589,7 @@ def employee_reset_password_admin(request, emp_id):
 @require_http_methods(["POST"])
 @csrf_protect
 @never_cache
+@sensitive_variables("password", "results")
 def employee_bulk_reset_password_admin(request):
     """Issue temporary passwords to eligible employees and show each once."""
     try:
@@ -2535,9 +2601,11 @@ def employee_bulk_reset_password_admin(request):
         for value in ids
     ):
         return JsonResponse({"error": "Select valid employee IDs."}, status=400)
-    employees = Employee.objects.filter(id__in=ids).select_related("employee_user_id")
+    employees = Employee.objects.filter(id__in=ids).select_related(
+        "employee_user_id", "employee_work_info"
+    )
     results = []
-    skipped_self = skipped_privileged = False
+    skipped_self = skipped_ineligible = False
     for employee in employees:
         user = employee.employee_user_id
         if not user:
@@ -2545,8 +2613,8 @@ def employee_bulk_reset_password_admin(request):
         if user == request.user:
             skipped_self = True
             continue
-        if not _may_reset_employee_password(request.user, user):
-            skipped_privileged = True
+        if not can_manage_employee_login(request, employee):
+            skipped_ineligible = True
             continue
         password = _issue_employee_password(request.user, user)
         results.append({"employee": employee, "password": password})
@@ -2554,12 +2622,17 @@ def employee_bulk_reset_password_admin(request):
         messages.warning(
             request, _("Use Change Password in your profile menu to reset your own account."),
         )
-    if skipped_privileged:
-        messages.warning(request, _("A superuser must reset privileged accounts."))
+    if skipped_ineligible:
+        messages.warning(
+            request,
+            _("Some accounts are inactive or outside your password management permissions."),
+        )
     return render(request, "employee/reset_password_result.html", {"results": results})
+
 
 @login_required
 @permission_required("employee.change_employee")
+@require_http_methods(["POST"])
 def employee_send_invitation(request, emp_id):
     """
     Emails one employee a link to set their own password (reuses the same
@@ -2567,9 +2640,8 @@ def employee_send_invitation(request, emp_id):
     copy instead of the generic reset email.
     """
     employee = get_object_or_404(Employee, id=emp_id)
-    if not employee.employee_user_id:
-        messages.error(request, _("This employee has no linked login account."))
-        return HorillaRedirect(request)
+    if not can_manage_employee_login(request, employee):
+        return handle_no_permission(request)
 
     sent = send_employee_invitation(employee, request.get_host(), request.is_secure())
     if sent:
@@ -2596,15 +2668,21 @@ def employee_bulk_send_invitation(request):
     so the request returns immediately regardless of selection size.
     """
     ids = json.loads(request.POST.get("ids", "[]"))
-    employees = list(
-        Employee.objects.filter(id__in=ids).select_related("employee_user_id")
+    candidates = Employee.objects.filter(id__in=ids).select_related(
+        "employee_user_id", "employee_work_info"
     )
+    employees = [
+        employee for employee in candidates
+        if can_manage_employee_login(request, employee)
+    ]
     if not employees:
         messages.error(request, _("No IDs provided."))
         return JsonResponse({"message": "Success"})
 
-    email_backend = ConfiguredEmailBackend()
-    if not email_backend.configuration:
+    if (
+        settings.EMAIL_BACKEND == "base.backends.ConfiguredEmailBackend"
+        and not ConfiguredEmailBackend().configuration
+    ):
         messages.error(request, _("Primary mail server is not configured"))
         return JsonResponse({"message": "Success"})
 

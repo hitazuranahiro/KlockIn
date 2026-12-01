@@ -38,7 +38,7 @@ class AuthInterceptor extends QueuedInterceptor {
     final belongsToSession =
         session != null && isWithinServerBase(options.uri, session.host);
     if (expected != null &&
-        (!belongsToSession || session?.employeeId != expected)) {
+        (!belongsToSession || session.employeeId != expected)) {
       return handler.reject(
         DioException(
           requestOptions: options,
@@ -46,7 +46,7 @@ class AuthInterceptor extends QueuedInterceptor {
         ),
       );
     }
-    if (belongsToSession && session != null) {
+    if (belongsToSession) {
       options.extra[_requestSessionKey] = (
         host: session.host,
         employeeId: session.employeeId,
@@ -64,6 +64,10 @@ class AuthInterceptor extends QueuedInterceptor {
   ) async {
     final options = err.requestOptions;
     final scope = options.extra[_requestSessionKey];
+    if (scope is _RequestSession && _requiresPasswordChange(err.response)) {
+      await _discardGatedSession(options, scope);
+      return handler.next(err);
+    }
     if (err.response?.statusCode != 401 ||
         scope is! _RequestSession ||
         options.extra[_retriedKey] == true) {
@@ -99,8 +103,40 @@ class AuthInterceptor extends QueuedInterceptor {
       final response = await refreshClient.fetch<dynamic>(options);
       handler.resolve(response);
     } on DioException catch (error) {
+      if (_requiresPasswordChange(error.response)) {
+        await _discardGatedSession(options, scope);
+      }
       handler.next(error);
     }
+  }
+
+  Future<void> _discardGatedSession(
+    RequestOptions options,
+    _RequestSession scope,
+  ) async {
+    if (options.extra[backgroundRequestKey] == true) return;
+
+    // The response may arrive after the user signed in again. Only discard
+    // the exact credentials that got this response.
+    try {
+      await _lock.run(() async {
+        final current = await tokenStore.read();
+        if (_isCurrent(current, scope) &&
+            options.headers['Authorization'] ==
+                'Bearer ${current!.accessToken}') {
+          await _expireForeground(false);
+        }
+      });
+    } on Exception {
+      // Surface the original server error if local storage is unavailable.
+    }
+  }
+
+  static bool _requiresPasswordChange(Response<dynamic>? response) {
+    final body = response?.data;
+    return response?.statusCode == 403 &&
+        body is Map &&
+        body['code'] == 'password_change_required';
   }
 
   Future<StoredSession?> _currentOrRefreshed(
@@ -132,7 +168,11 @@ class AuthInterceptor extends QueuedInterceptor {
       );
     } on DioException catch (error) {
       final status = error.response?.statusCode;
-      if (status != 400 && status != 401) rethrow;
+      if (status != 400 &&
+          status != 401 &&
+          !_requiresPasswordChange(error.response)) {
+        rethrow;
+      }
       await _expireForeground(background);
       return null;
     } finally {

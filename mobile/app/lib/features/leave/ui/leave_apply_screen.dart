@@ -142,7 +142,7 @@ class _LeaveApplyScreenState extends ConsumerState<LeaveApplyScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final overview = ref.watch(leaveOverviewProvider).value;
+    final overview = ref.watch(leaveOverviewProvider).asData?.value;
     final balances = overview?.balances ?? const <LeaveBalance>[];
     final holidays = overview?.holidays ?? const <Holiday>[];
     _selected ??= balances.isEmpty ? null : balances.first;

@@ -32,7 +32,7 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
   @override
   Widget build(BuildContext context) {
     final inbox = ref.watch(approvalsProvider);
-    final pending = inbox.value?.items.length ?? 0;
+    final pending = inbox.asData?.value.items.length ?? 0;
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -59,7 +59,7 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
   }
 
   Widget _body(AsyncValue<ApprovalInbox> inbox) {
-    final data = inbox.value;
+    final data = inbox.asData?.value;
     if (data == null) {
       final error = inbox.error;
       if (error != null) {

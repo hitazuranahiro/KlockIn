@@ -21,6 +21,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import SetPasswordForm, _unicode_ci_compare
 from django.contrib.auth.models import Group, Permission
+from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sites.shortcuts import get_current_site
 from django.contrib.staticfiles import finders
@@ -75,7 +76,7 @@ from base.models import (
 )
 from base.widgets import CustomModelChoiceWidget
 from employee.filters import EmployeeFilter
-from employee.models import Employee, EmployeeTag
+from employee.models import Employee, EmployeeTag, phone_validator
 from klockin import klockin_middlewares
 from klockin.klockin_middlewares import _thread_locals
 from klockin.methods import get_horilla_model_class
@@ -2437,13 +2438,69 @@ class WorkTypeRequestForm(ModelForm):
         return super().save(commit)
 
 
+class WorkspaceAdministratorForm(forms.Form):
+    firstname = forms.CharField(label=_("First name"), max_length=150)
+    lastname = forms.CharField(label=_("Last name"), max_length=150)
+    email = Employee._meta.get_field("email").formfield()
+    phone = forms.CharField(
+        label=_("Phone number"), max_length=25, validators=[phone_validator]
+    )
+    badge_id = Employee._meta.get_field("badge_id").formfield(required=True)
+    username = HorillaUser._meta.get_field("username").formfield(
+        validators=HorillaUser._meta.get_field("username").validators
+    )
+    password = forms.CharField(
+        label=_("Password"), strip=False, widget=forms.PasswordInput
+    )
+    confirm_password = forms.CharField(
+        label=_("Confirm password"), strip=False, widget=forms.PasswordInput
+    )
+
+    def clean_username(self):
+        username = HorillaUser.normalize_username(self.cleaned_data["username"])
+        if HorillaUser.objects.filter(username__iexact=username).exists():
+            raise ValidationError(_("This username is already in use."))
+        return username
+
+    def clean_email(self):
+        email = self.cleaned_data["email"]
+        if Employee._base_manager.filter(email__iexact=email).exists():
+            raise ValidationError(_("This email address is already in use."))
+        return email
+
+    def clean_badge_id(self):
+        badge_id = self.cleaned_data["badge_id"]
+        if Employee._base_manager.filter(badge_id__iexact=badge_id).exists():
+            raise ValidationError(_("This employee badge ID is already in use."))
+        return badge_id
+
+    def clean(self):
+        data = super().clean()
+        password = data.get("password")
+        confirmation = data.get("confirm_password")
+        if password and confirmation and password != confirmation:
+            self.add_error("confirm_password", _("The passwords must match."))
+        if password:
+            user = HorillaUser(
+                username=data.get("username", ""),
+                email=data.get("email", ""),
+                first_name=data.get("firstname", ""),
+                last_name=data.get("lastname", ""),
+            )
+            try:
+                validate_password(password, user)
+            except ValidationError as error:
+                self.add_error("password", error)
+        return data
+
+
 class ChangePasswordForm(forms.Form):
     old_password = forms.CharField(
         label=_("Old password"),
         strip=False,
         widget=forms.PasswordInput(
             attrs={
-                "autocomplete": "new-password",
+                "autocomplete": "current-password",
                 "placeholder": _("Enter Old Password"),
                 "class": "oh-input oh-input--password w-100 mb-2",
             }
@@ -2490,6 +2547,7 @@ class ChangePasswordForm(forms.Form):
                 _("New password must be different from the old password.")
             )
 
+        validate_password(new_password, self.user)
         return new_password
 
     def clean(self):
@@ -2517,11 +2575,15 @@ class ChangeUsernameForm(forms.Form):
     )
 
     username = forms.CharField(
-        label=_("Username"),
-        strip=False,
+        label=_("New username"),
+        max_length=HorillaUser._meta.get_field("username").max_length,
+        validators=HorillaUser._meta.get_field("username").validators,
         widget=forms.TextInput(
             attrs={
                 "placeholder": _("Enter New Username"),
+                "autocomplete": "username",
+                "autocapitalize": "none",
+                "spellcheck": "false",
                 "class": "oh-input oh-input--text w-100 mb-2",
             }
         ),
@@ -2534,6 +2596,7 @@ class ChangeUsernameForm(forms.Form):
         widget=forms.PasswordInput(
             attrs={
                 "placeholder": _("Enter Password"),
+                "autocomplete": "current-password",
                 "class": "oh-input oh-input--password w-100 mb-2",
             }
         ),
@@ -2544,11 +2607,18 @@ class ChangeUsernameForm(forms.Form):
         self.user = user
         super(ChangeUsernameForm, self).__init__(*args, **kwargs)
 
+    def clean_username(self):
+        username = HorillaUser.normalize_username(self.cleaned_data["username"])
+        if (
+            HorillaUser.objects.filter(username__iexact=username)
+            .exclude(pk=self.user.pk)
+            .exists()
+        ):
+            raise ValidationError(_("This username is already in use."))
+        return username
+
     def clean_password(self):
-        username = self.cleaned_data.get("username")
-        if HorillaUser.objects.filter(username=username).exists():
-            raise forms.ValidationError(_("Username already exists."))
-        password = self.cleaned_data.get("password")
+        password = self.cleaned_data["password"]
         if not self.user.check_password(password):
             raise forms.ValidationError(_("Incorrect password."))
         return password
@@ -2595,19 +2665,13 @@ class ResetPasswordForm(SetPasswordForm):
     )
 
     def save(self, commit=True):
-        if self.is_valid():
+        user = super().save(commit=False)
+        user.is_new_employee = False
+        if commit:
+            user.save(update_fields=["password", "is_new_employee"])
             request = getattr(_thread_locals, "request", None)
             if request:
                 messages.success(request, _("Password changed successfully"))
-        user = super().save()
-        # Completing a reset here is exactly as valid a way to set your own
-        # password as the change-password form (base/views.py:change_password),
-        # which already clears this flag -- without it, an employee who sets
-        # their password via an emailed reset/invitation link would still be
-        # forced through /change-password/ on their very next login.
-        if hasattr(user, "is_new_employee") and user.is_new_employee:
-            user.is_new_employee = False
-            user.save(update_fields=["is_new_employee"])
         return user
 
     def clean_confirm_password(self):
@@ -3221,10 +3285,11 @@ def find_reset_user(identifier):
     identifier = (identifier or "").strip()
     if not identifier:
         return None
-    user = HorillaUser.objects.filter(username=identifier).first()
+    eligible = HorillaUser.objects.filter(is_active=True, employee_get__is_active=True)
+    user = eligible.filter(username=identifier).first()
     if user:
         return user
-    by_name = HorillaUser.objects.filter(username__iexact=identifier)
+    by_name = eligible.filter(username__iexact=identifier)
     if by_name.count() == 1:
         return by_name.first()
     if "@" not in identifier:
@@ -3245,7 +3310,7 @@ def find_reset_user(identifier):
         )
     )
     user_ids.discard(None)
-    users = HorillaUser.objects.filter(id__in=user_ids, is_active=True)
+    users = eligible.filter(id__in=user_ids)
     return users.first() if users.count() == 1 else None
 
 
@@ -3297,7 +3362,7 @@ class PassWordResetForm(forms.Form):
             email_message.attach_alternative(html_email, "text/html")
             self.attach_branding_logo(email_message, context.get("logo_path"))
 
-        email_message.send()
+        return email_message.send()
 
     @staticmethod
     def get_branding(employee):
@@ -3355,23 +3420,22 @@ class PassWordResetForm(forms.Form):
         request=None,
         html_email_template_name=None,
         extra_email_context=None,
+        user=None,
     ):
         """
         Generate a one-use only link for resetting password and send it to the
         user.
         """
-        user = find_reset_user(self.cleaned_data["email"])
+        self.sent_to_email = None
         if user is None:
-            raise HorillaUser.DoesNotExist
+            user = find_reset_user(self.cleaned_data["email"])
+        if user is None:
+            return
         employee = user.employee_get
-        email = employee.email
-        work_mail = None
-        try:
-            work_mail = employee.employee_work_info.email
-        except Exception as e:
-            pass
-        if work_mail:
-            email = work_mail
+        work_info = getattr(employee, "employee_work_info", None)
+        email = getattr(work_info, "email", None) or employee.email or user.email
+        if not email:
+            return
 
         if domain_override:
             site_name = domain = domain_override
@@ -3419,15 +3483,15 @@ class PassWordResetForm(forms.Form):
                 "logo_path": logo_source,
                 **(extra_email_context or {}),
             }
-            self.send_mail(
+            if self.send_mail(
                 subject_template_name,
                 email_template_name,
                 context,
                 from_email,
                 email,
                 html_email_template_name=html_email_template_name,
-            )
-            self.sent_to_email = email
+            ):
+                self.sent_to_email = email
 
 
 def validate_ip_or_cidr(value):

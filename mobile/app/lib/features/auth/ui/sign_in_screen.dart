@@ -33,6 +33,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   final _identityFocus = FocusNode();
   final _passwordFocus = FocusNode();
   final _serverSection = GlobalKey();
+  final _errorSection = GlobalKey();
 
   bool _useUsername = false;
   bool _busy = false;
@@ -41,6 +42,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   bool _editingServer = kDefaultHost.isEmpty;
   String? _connectionResult;
   String? _formError;
+  String? _passwordChangeUrl;
   String? _hostError;
   String? _usernameError;
   String? _passwordError;
@@ -57,6 +59,8 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   void _onHostChanged() => setState(() {
     _connectionResult = null;
     _hostError = null;
+    _formError = null;
+    _passwordChangeUrl = null;
   });
 
   @override
@@ -101,7 +105,8 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
   Future<void> _submit() async {
     if (_busy || _testingServer) return;
     final l10n = AppL10n.of(context);
-    final hostError = normaliseHost(_host.text).error;
+    final address = normaliseHost(_host.text);
+    final hostError = address.error;
     final identityError = _username.text.trim().isEmpty
         ? (_useUsername ? l10n.signInUsernameRequired : l10n.signInIdRequired)
         : null;
@@ -113,6 +118,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     setState(() {
       _busy = valid;
       _formError = null;
+      _passwordChangeUrl = null;
       _hostError = hostError;
       _usernameError = identityError;
       _passwordError = passwordError;
@@ -124,7 +130,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
         _passwordFocus.requestFocus();
       } else {
         FocusManager.instance.primaryFocus?.unfocus();
-        _revealServerSection();
+        _revealSection(_serverSection);
       }
       return;
     }
@@ -135,7 +141,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
           .read(sessionProvider.notifier)
           .signIn(
             rawHost: _host.text,
-            username: _useUsername ? _username.text : null,
+            username: _useUsername ? _username.text.trim() : null,
             employeeId: _useUsername ? null : _username.text.trim(),
             password: _password.text,
           );
@@ -156,15 +162,18 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
           case ApiTls():
             _hostError = failure.message;
           case ApiUnauthenticated():
-            _formError = l10n.signInBadCredentials;
-          case ApiLockedOut():
-          case ApiNoCompany():
-          case ApiDeviceMismatch():
+            _formError = _useUsername
+                ? l10n.signInBadCredentials
+                : l10n.signInBadEmployeeIdCredentials;
+          case ApiPasswordChangeRequired():
+            _password.clear();
+            _passwordChangeUrl = '${address.host}/login/';
             _formError = failure.message;
-          case ApiValidation(:final fieldErrors):
-            _usernameError =
-                fieldErrors[_useUsername ? 'username' : 'employee_id']?.first;
-            _passwordError = fieldErrors['password']?.first;
+          case ApiValidation():
+            _usernameError = failure.forField(
+              _useUsername ? 'username' : 'employee_id',
+            );
+            _passwordError = failure.forField('password');
             if (_usernameError == null && _passwordError == null) {
               _formError = failure.message;
             }
@@ -172,18 +181,33 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
             _formError = failure.message;
         }
       });
-      if (_hostError != null) _revealServerSection();
+      if (_hostError != null) {
+        _revealSection(_serverSection);
+      } else if (_formError != null) {
+        _revealSection(_errorSection);
+      }
     } on Exception catch (error) {
       debugPrint('KlockIN sign-in could not finish: ${error.runtimeType}');
-      if (mounted) setState(() => _formError = l10n.signInCouldNotFinish);
+      if (mounted) {
+        setState(() => _formError = l10n.signInCouldNotFinish);
+        _revealSection(_errorSection);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  void _revealServerSection() {
+  Future<void> _copyWorkplaceLink(String address) async {
+    await Clipboard.setData(ClipboardData(text: address));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppL10n.of(context).signInWorkplaceLinkCopied)),
+    );
+  }
+
+  void _revealSection(GlobalKey key) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final section = _serverSection.currentContext;
+      final section = key.currentContext;
       if (section == null) return;
       Scrollable.ensureVisible(
         section,
@@ -264,9 +288,25 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     if (_formError case final message?) ...[
-                                      _ErrorBanner(message: message),
+                                      _ErrorBanner(
+                                        key: _errorSection,
+                                        message: message,
+                                        action: _passwordChangeUrl == null
+                                            ? null
+                                            : TextButton(
+                                                onPressed: () =>
+                                                    _copyWorkplaceLink(
+                                                      _passwordChangeUrl!,
+                                                    ),
+                                                child: Text(
+                                                  l10n.signInCopyWorkplaceLink,
+                                                ),
+                                              ),
+                                      ),
                                       const SizedBox(height: AppSpace.x16),
                                     ],
+                                    _identityChoice(l10n, actionBusy),
+                                    const SizedBox(height: AppSpace.x16),
                                     AppInsetField(
                                       fieldKey: const ValueKey(
                                         'sign-in-identity',
@@ -333,21 +373,7 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
                                           : l10n.signInAction,
                                       onPressed: actionBusy ? null : _submit,
                                     ),
-                                    const SizedBox(height: 4),
-                                    Center(
-                                      child: TextButton(
-                                        onPressed: actionBusy
-                                            ? null
-                                            : _switchIdentity,
-                                        child: Text(
-                                          _useUsername
-                                              ? l10n.signInUseEmployeeId
-                                              : l10n.signInUseUsername,
-                                          textAlign: TextAlign.center,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: AppSpace.x10),
+                                    const SizedBox(height: AppSpace.x16),
                                     const Divider(
                                       height: 1,
                                       color: AppColors.line,
@@ -395,12 +421,36 @@ class _SignInScreenState extends ConsumerState<SignInScreen> {
     );
   }
 
-  void _switchIdentity() {
+  Widget _identityChoice(AppL10n l10n, bool busy) {
+    return Semantics(
+      label: l10n.signInMethod,
+      container: true,
+      child: Wrap(
+        spacing: AppSpace.x8,
+        runSpacing: AppSpace.x4,
+        children: [
+          ChoiceChip(
+            label: Text(l10n.signInUseEmployeeId),
+            selected: !_useUsername,
+            onSelected: busy ? null : (_) => _setIdentityMode(false),
+          ),
+          ChoiceChip(
+            label: Text(l10n.signInUseUsername),
+            selected: _useUsername,
+            onSelected: busy ? null : (_) => _setIdentityMode(true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _setIdentityMode(bool useUsername) {
+    if (_useUsername == useUsername) return;
     setState(() {
-      _useUsername = !_useUsername;
-      _username.clear();
+      _useUsername = useUsername;
       _usernameError = null;
       _formError = null;
+      _passwordChangeUrl = null;
     });
   }
 
@@ -663,9 +713,10 @@ class _ServerDisclosure extends StatelessWidget {
 }
 
 class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({required this.message});
+  const _ErrorBanner({super.key, required this.message, this.action});
 
   final String message;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -679,9 +730,15 @@ class _ErrorBanner extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppRadii.button),
           border: Border.all(color: AppColors.dangerBorder),
         ),
-        child: Text(
-          message,
-          style: AppText.body.copyWith(color: AppColors.danger),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              message,
+              style: AppText.body.copyWith(color: AppColors.danger),
+            ),
+            ?action,
+          ],
         ),
       ),
     );

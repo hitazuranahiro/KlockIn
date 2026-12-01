@@ -3,12 +3,13 @@ from django.test import TestCase, skipUnlessDBFeature
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
-from employee.models import Employee
+from employee.models import Employee, EmployeeWorkInformation
 from klockin.testkit import make_company, make_employee, make_user
 from klockin_attendance.models import EmployeeDevice
 
 
 LOGIN_URL = "/api/v1/auth/login/"
+CAPABILITIES_URL = "/api/v1/base/capabilities/"
 PASSWORD = "fixture-test-password"
 
 
@@ -111,3 +112,79 @@ class EmployeeIdLoginTests(TestCase):
         self.assertEqual(response.status_code, 403, response.data)
         self.assertEqual(response.data["code"], "employee_required")
         self.assertFalse(OutstandingToken.objects.filter(user=web_only).exists())
+
+    def test_linked_administrator_can_sign_in_and_bootstrap(self):
+        self.user.is_superuser = True
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_superuser", "is_staff"])
+        for identity in ({"username": self.user.username}, {"employee_id": "EMP-0042"}):
+            with self.subTest(identity=identity):
+                response = self.client.post(
+                    LOGIN_URL, {**identity, "password": PASSWORD, "device_id": "admin-phone"}, format="json"
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["company_id"], self.employee.get_company().pk)
+                self.assertEqual(response.data["capabilities"]["role"], "hrexec")
+                protected = self.client.get(
+                    CAPABILITIES_URL, HTTP_AUTHORIZATION=f"Bearer {response.data['access']}"
+                )
+                self.assertEqual(protected.status_code, 200, protected.data)
+                self.assertEqual(protected.data["role"], "hrexec")
+
+    def test_missing_company_cannot_issue_a_token_or_bind_an_installation(self):
+        EmployeeWorkInformation.objects.filter(employee_id=self.employee).update(company_id=None)
+        response = self.client.post(
+            LOGIN_URL,
+            {"username": self.user.username, "password": PASSWORD, "device_id": "unused-phone"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(response.data["code"], "company_required")
+        self.assertFalse(OutstandingToken.objects.filter(user=self.user).exists())
+        self.assertFalse(EmployeeDevice.objects.filter(employee=self.employee).exists())
+
+    def test_archived_employee_cannot_start_a_session_using_username(self):
+        Employee._base_manager.filter(pk=self.employee.pk).update(is_active=False)
+        response = self.client.post(
+            LOGIN_URL, {"username": self.user.username, "password": PASSWORD}, format="json"
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(response.data["code"], "employee_required")
+
+    def test_temporary_password_must_be_changed_before_mobile_sign_in(self):
+        self.user.is_new_employee = True
+        self.user.save(update_fields=["is_new_employee"])
+        response = self.client.post(
+            LOGIN_URL,
+            {"employee_id": "EMP-0042", "password": PASSWORD, "device_id": "unused-phone"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(response.data["code"], "password_change_required")
+        self.assertFalse(OutstandingToken.objects.filter(user=self.user).exists())
+        self.assertFalse(EmployeeDevice.objects.filter(employee=self.employee).exists())
+
+    def test_temporary_account_cannot_keep_a_preexisting_mobile_session(self):
+        login_response = self.client.post(
+            LOGIN_URL, {"username": self.user.username, "password": PASSWORD}, format="json"
+        )
+        self.assertEqual(login_response.status_code, 200, login_response.data)
+        self.user.is_new_employee = True
+        self.user.save(update_fields=["is_new_employee"])
+        response = self.client.get(
+            CAPABILITIES_URL, HTTP_AUTHORIZATION=f"Bearer {login_response.data['access']}"
+        )
+        refresh = self.client.post(
+            "/api/v1/auth/refresh/", {"refresh": login_response.data["refresh"]}, format="json"
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(refresh.status_code, 403, refresh.data)
+        self.assertEqual(response.data["code"], "password_change_required")
+        self.assertEqual(refresh.data["code"], "password_change_required")
+
+    def test_sign_in_can_replace_a_stale_bearer_session(self):
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid-session")
+        response = self.client.post(
+            LOGIN_URL, {"username": self.user.username, "password": PASSWORD}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)

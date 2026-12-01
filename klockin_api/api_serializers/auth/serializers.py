@@ -31,12 +31,12 @@ class LoginRequestSerializer(serializers.Serializer):
 class PasswordResetSerializer(serializers.Serializer):
     """Request body for changing the logged-in user's password."""
 
-    old_password = serializers.CharField()
-    new_password = serializers.CharField(min_length=8)
-    confirm_password = serializers.CharField(min_length=8)
+    old_password = serializers.CharField(trim_whitespace=False, write_only=True)
+    new_password = serializers.CharField(min_length=8, trim_whitespace=False, write_only=True)
+    confirm_password = serializers.CharField(min_length=8, trim_whitespace=False, write_only=True)
 
     def validate_old_password(self, value):
-        user = self.context["request"].user
+        user = self.context["user"]
         if not user.check_password(value):
             raise serializers.ValidationError(_("Old password is incorrect."))
         return value
@@ -46,7 +46,7 @@ class PasswordResetSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"confirm_password": _("Passwords do not match.")}
             )
-        user = self.context["request"].user
+        user = self.context["user"]
         try:
             validate_password(data["new_password"], user)
         except ValidationError as exc:

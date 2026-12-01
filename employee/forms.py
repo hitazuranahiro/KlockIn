@@ -27,12 +27,19 @@ from datetime import date, datetime
 from typing import Any
 
 from django import forms
+from django.contrib.auth.forms import SetPasswordForm
+from django.core.validators import MaxLengthValidator
 from django.db.models import Q
 from django.forms import DateInput, TextInput
 from django.template.loader import render_to_string
 from django.utils.translation import gettext_lazy as _
 
+from base.auth_backends import (
+    get_effective_permission_codenames,
+    resolve_company_id_for_new_record,
+)
 from base.methods import eval_validate, reload_queryset
+from base.models import Company
 from employee.filters import EmployeeFilter
 from employee.models import (
     Actiontype,
@@ -49,6 +56,7 @@ from employee.models import (
     PolicyMultipleFile,
 )
 from klockin import klockin_middlewares
+from klockin.klockin_middlewares import get_selected_company
 from klockin_audit.models import AccountBlockUnblock
 from klockin_auth.models import HorillaUser
 from klockin_widgets.widgets.klockin_multi_select_field import HorillaMultiSelectField
@@ -230,26 +238,19 @@ class EmployeeForm(ModelForm):
         self.fields["email"].widget.attrs["autocomplete"] = "email"
         self.fields["phone"].widget.attrs["autocomplete"] = "phone"
         self.fields["address"].widget.attrs["autocomplete"] = "address"
-        if instance := kwargs.get("instance"):
-            # ----
-            # django forms not showing value inside the date, time html element.
-            # so here overriding default forms instance method to set initial value
-            # ----
-            initial = {}
-            if instance.dob is not None:
-                initial["dob"] = instance.dob.strftime("%H:%M")
-            kwargs["initial"] = initial
-        else:
-            self.initial = {"badge_id": self.get_next_badge_id()}
+        if not kwargs.get("instance"):
+            self.initial.setdefault("badge_id", self.get_next_badge_id())
 
     def as_p(self, *args, **kwargs):
         context = {"form": self}
         return render_to_string("employee/create_form/personal_info_as_p.html", context)
 
     def clean(self):
-        super().clean()
-        email = self.cleaned_data["email"]
-        query = Employee.objects.entire().filter(email=email)
+        cleaned_data = super().clean()
+        email = cleaned_data.get("email")
+        if not email:
+            return cleaned_data
+        query = Employee.objects.entire().filter(email__iexact=email)
         if self.instance and self.instance.id:
             query = query.exclude(id=self.instance.id)
 
@@ -272,7 +273,9 @@ class EmployeeForm(ModelForm):
             else:
                 error_message = _("An Employee with this Email already exists")
 
-            raise forms.ValidationError({"email": error_message})
+            self.add_error("email", error_message)
+
+        return cleaned_data
 
     def get_next_badge_id(self):
         """
@@ -342,6 +345,68 @@ class EmployeeForm(ModelForm):
                     _("Badge ID must contain at least one digit.")
                 )
         return badge_id
+
+
+class EmployeeTemporaryPasswordForm(SetPasswordForm):
+    """Validate the password an administrator supplies for first sign-in."""
+
+    def __init__(self, user, *args, optional=False, **kwargs):
+        super().__init__(user, *args, **kwargs)
+        self.fields["new_password1"].label = _("Temporary password")
+        self.fields["new_password2"].label = _("Confirm temporary password")
+        for field in self.fields.values():
+            field.required = not optional
+            field.validators.append(MaxLengthValidator(128))
+            field.widget.attrs.update({"class": "oh-input w-100", "maxlength": 128})
+
+    def clean(self):
+        data = super().clean()
+        entered = (self.data.get(self.add_prefix(name)) for name in self.fields)
+        if any(entered):
+            for name in self.fields:
+                if not data.get(name) and name not in self.errors:
+                    self.add_error(name, _("Enter and confirm the temporary password."))
+        return data
+
+
+class EmployeeCreationForm(EmployeeForm):
+    """An employee needs a company before their login can be used on mobile."""
+
+    company = forms.ModelChoiceField(
+        queryset=Company.objects.none(),
+        label=_("Company"),
+        help_text=_("The employee will use this company for mobile sign-in."),
+    )
+
+    def __init__(self, request, data=None, files=None):
+        companies = Company.objects.order_by("company")
+        selected_company_id = get_selected_company()
+        if selected_company_id and selected_company_id != "all":
+            companies = companies.filter(pk=selected_company_id)
+        allowed_ids = getattr(request, "allowed_company_ids", None)
+        if allowed_ids is not None:
+            permitted_ids = [
+                pk for pk in allowed_ids
+                if "add_employee" in get_effective_permission_codenames(request.user, pk)
+            ]
+            companies = companies.filter(pk__in=permitted_ids)
+
+        company_id = resolve_company_id_for_new_record(request)
+        actor_employee = getattr(request.user, "employee_get", None)
+        if not company_id and actor_employee:
+            company = actor_employee.get_company()
+            company_id = company.pk if company else None
+        if not company_id or not companies.filter(pk=company_id).exists():
+            first_ids = list(companies.values_list("pk", flat=True)[:2])
+            company_id = first_ids[0] if len(first_ids) == 1 else None
+
+        # Retain older saves that omit the company when there is a clear default.
+        if data is not None and "company" not in data and company_id:
+            data = data.copy()
+            data["company"] = str(company_id)
+        super().__init__(data, files)
+        self.fields["company"].queryset = companies
+        self.initial["company"] = company_id
 
 
 class EmployeeWorkInformationForm(ModelForm):

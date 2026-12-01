@@ -5,8 +5,13 @@ Accessiblility
 from django.apps import apps
 from django.contrib.auth.context_processors import PermWrapper
 
+from base.auth_backends import (
+    company_scoped_active,
+    get_effective_permission_codenames,
+)
 from base.methods import check_manager
 from employee.models import Employee
+from klockin.klockin_middlewares import get_selected_company
 from klockin_audit.models import AccountBlockUnblock
 
 
@@ -29,17 +34,9 @@ def edit_accessibility(
 def password_reset_accessibility(
     request, instance: object = None, user_perms: PermWrapper = [], *args, **kwargs
 ) -> bool:
-    """
-    To password  reset
-    """
-    # employee = Employee.objects.get(id=instance.pk)
-    if (
-        (request.user.has_perm("employee.add_employee"))
-        or check_manager(request.user.employee_get, instance)
-        or request.user == instance.employee_user_id
-    ):
+    if request.user == getattr(instance, "employee_user_id", None):
         return True
-    return False
+    return can_manage_employee_login(request, instance)
 
 
 def block_account_accessibility(
@@ -348,10 +345,49 @@ def send_mail_accessibility(
 def admin_reset_password_accessibility(
     request, instance: object = None, user_perms: PermWrapper = [], *args, **kwargs
 ) -> bool:
-    """
-    To reset password / send invitation as admin
-    """
-    return request.user.has_perm("employee.change_employee")
+    return can_manage_employee_login(request, instance)
+
+
+def set_sign_in_password_accessibility(
+    request, instance: object = None, user_perms: PermWrapper = [], *args, **kwargs
+) -> bool:
+    return can_manage_employee_login(request, instance, allow_unlinked=True)
+
+
+def can_manage_employee_login(request, employee, *, allow_unlinked=False):
+    """Allow credential management only for eligible accounts in the caller's company scope."""
+    actor = request.user
+    target = getattr(employee, "employee_user_id", None)
+    if not employee or not employee.is_active:
+        return False
+    if target is None and not allow_unlinked:
+        return False
+    if target and (target == actor or not target.is_active):
+        return False
+    work_info = getattr(employee, "employee_work_info", None)
+    company_id = getattr(work_info, "company_id_id", None)
+    selected_company_id = get_selected_company()
+    if (
+        company_id
+        and selected_company_id not in (None, "all")
+        and str(company_id) != str(selected_company_id)
+    ):
+        return False
+    if actor.is_superuser:
+        return True
+    if not actor.has_perm("employee.change_employee"):
+        return False
+    if company_scoped_active() and company_id:
+        if "change_employee" not in get_effective_permission_codenames(actor, company_id):
+            return False
+    if target is None:
+        return True
+    if target.is_staff or target.is_superuser or target.has_perm("auth.change_group"):
+        return False
+    return not target.company_group_assignments.filter(
+        group__permissions__content_type__app_label="auth",
+        group__permissions__codename="change_group",
+    ).exists()
 
 
 def archive_accessibility(

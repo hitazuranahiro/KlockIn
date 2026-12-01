@@ -118,3 +118,21 @@ class PasswordResetAPITests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password("newsecret99"))
+
+    def test_an_existing_password_and_its_replacement_keep_surrounding_spaces(self):
+        self.user.set_password(" a-password-with-spaces ")
+        self.user.save(update_fields=["password"])
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            "/api/auth/reset-password/",
+            {
+                "old_password": " a-password-with-spaces ",
+                "new_password": " another-strong-password ",
+                "confirm_password": " another-strong-password ",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(" another-strong-password "))
+        self.assertFalse(self.user.check_password("another-strong-password"))

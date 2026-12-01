@@ -37,10 +37,7 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
             child: RefreshIndicator(
               color: AppColors.brandStrong,
               onRefresh: () async => ref.refresh(requestInboxProvider.future),
-              child: _body(
-                inbox.value,
-                error: inbox.value == null ? inbox.error : null,
-              ),
+              child: _body(inbox.asData?.value, error: inbox.error),
             ),
           ),
         ],

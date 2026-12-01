@@ -18,7 +18,7 @@ class NotificationsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final inbox = ref.watch(notificationInboxProvider);
-    final unread = inbox.value?.unreadCount ?? 0;
+    final unread = inbox.asData?.value.unreadCount ?? 0;
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -48,7 +48,7 @@ class NotificationsScreen extends ConsumerWidget {
   }
 
   Widget _body(WidgetRef ref, AsyncValue<NotificationInbox> inbox) {
-    final data = inbox.value;
+    final data = inbox.asData?.value;
     if (data != null) return _InboxBody(inbox: data);
 
     final error = inbox.error;

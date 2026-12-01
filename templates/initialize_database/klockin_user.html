@@ -23,7 +23,7 @@
             </div>
         </header>
         <main id="ohAuthCard" class="ks-card" aria-labelledby="setup-step-title">
-            {% include "initialize_database/_setup_unlock.html" %}
+            {% include setup_step|default:"initialize_database/_setup_unlock.html" %}
         </main>
     </div>
 </body>

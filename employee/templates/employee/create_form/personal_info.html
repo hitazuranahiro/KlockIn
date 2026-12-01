@@ -89,10 +89,15 @@
                     </div>
                 </div>
                 {{ form.as_p }}
+                <fieldset class="mt-4">
+                    <legend class="h6">{% trans "Sign-in password" %}</legend>
+                    <p>{% trans "Leave both fields blank to send a password setup invitation. If you set a temporary password instead, share it privately and ask the employee to change it on the web before using the mobile app." %}</p>
+                    {% include 'employee/temporary_password_fields.html' %}
+                </fieldset>
                 <hr class="mt-5 mb-3 d-flex flex-row-reverse">
                 <div class="col-lg-12 d-flex flex-row-reverse">
                     <button type="submit" class="oh-btn oh-btn--secondary">
-                        {% trans "Save Changes" %}
+                        {% trans "Create employee" %}
                     </button>
                 </div>
             </form>

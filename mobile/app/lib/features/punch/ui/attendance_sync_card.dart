@@ -14,9 +14,9 @@ class AttendanceSyncCard extends ConsumerWidget {
     if (!supportsOfflinePunches) return const SizedBox.shrink();
 
     final recent =
-        ref.watch(recentPunchesProvider).value ?? const <QueuedPunch>[];
-    final pending = ref.watch(pendingPunchCountProvider).value ?? 0;
-    final lastSync = ref.watch(lastSuccessfulPunchSyncProvider).value;
+        ref.watch(recentPunchesProvider).asData?.value ?? const <QueuedPunch>[];
+    final pending = ref.watch(pendingPunchCountProvider).asData?.value ?? 0;
+    final lastSync = ref.watch(lastSuccessfulPunchSyncProvider).asData?.value;
     final latest = recent.firstOrNull;
     final address = latest?.detectedAddress;
     if (pending == 0 && latest == null && lastSync == null) {

@@ -52,8 +52,16 @@ class ApiClient {
 
   Dio get dio => _dio;
 
-  /// Points the client at a host. Called after sign-in, and on restore.
-  void useHost(String host) {
+  /// Restricts this client to the authenticated account that created it.
+  void useSession(String host, int employeeId) {
     _dio.options.baseUrl = '$host$kApiPrefix';
+    if (employeeId > 0) {
+      _dio.options.extra[AuthInterceptor.expectedEmployeeKey] = employeeId;
+    }
+  }
+
+  void close() {
+    _dio.close(force: true);
+    _refreshDio.close(force: true);
   }
 }

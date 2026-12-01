@@ -6,6 +6,7 @@
 
 
 {% translate "Username" %}: {{ user.get_username }}
+{% translate "Set your password from this link before signing in to the web or mobile app." %}
 {% blocktranslate with hours=valid_hours %}This link works for {{ hours }} hours and can be used once.{% endblocktranslate %}
 
 {% translate "If you weren't expecting this invitation, you can safely ignore this email." %}

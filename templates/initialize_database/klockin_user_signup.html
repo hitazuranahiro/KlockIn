@@ -7,38 +7,47 @@
     {% url 'initialize-database-user' as signup_url %}
     <form class="ks-form" method="post" action="{{ signup_url }}" hx-post="{{ signup_url }}" hx-target="#ohAuthCard" hx-disabled-elt="find button[type=submit]" data-setup-signup>
         {% csrf_token %}
+        {{ form.non_field_errors }}
         <div class="ks-fields">
             <div class="ks-field">
                 <label for="firstname">{% trans "First name" %}</label>
-                <input type="text" name="firstname" id="firstname" autocomplete="given-name" required>
+                <input type="text" name="firstname" id="firstname" value="{{ form.firstname.value|default_if_none:'' }}"{% if form.firstname.errors %} aria-invalid="true"{% endif %} autocomplete="given-name" required>
+                {{ form.firstname.errors }}
             </div>
             <div class="ks-field">
                 <label for="lastname">{% trans "Last name" %}</label>
-                <input type="text" name="lastname" id="lastname" autocomplete="family-name" required>
+                <input type="text" name="lastname" id="lastname" value="{{ form.lastname.value|default_if_none:'' }}"{% if form.lastname.errors %} aria-invalid="true"{% endif %} autocomplete="family-name" required>
+                {{ form.lastname.errors }}
             </div>
             <div class="ks-field">
                 <label for="email">{% trans "Email address" %}</label>
-                <input type="email" name="email" id="email" autocomplete="email" required>
+                <input type="email" name="email" id="email" value="{{ form.email.value|default_if_none:'' }}"{% if form.email.errors %} aria-invalid="true"{% endif %} autocomplete="email" required>
+                {{ form.email.errors }}
             </div>
             <div class="ks-field">
                 <label for="phone">{% trans "Phone number" %}</label>
-                <input type="tel" name="phone" id="phone" autocomplete="tel" required>
+                <input type="tel" name="phone" id="phone" value="{{ form.phone.value|default_if_none:'' }}"{% if form.phone.errors %} aria-invalid="true"{% endif %} autocomplete="tel" required>
+                {{ form.phone.errors }}
             </div>
             <div class="ks-field">
                 <label for="badge_id">{% trans "Employee badge ID" %}</label>
-                <input type="text" name="badge_id" id="badge_id" required>
+                <input type="text" name="badge_id" id="badge_id" value="{{ form.badge_id.value|default_if_none:'' }}"{% if form.badge_id.errors %} aria-invalid="true"{% endif %} required>
+                {{ form.badge_id.errors }}
             </div>
             <div class="ks-field">
                 <label for="username">{% trans "Username" %}</label>
-                <input type="text" name="username" id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+                <input type="text" name="username" id="username" value="{{ form.username.value|default_if_none:'' }}"{% if form.username.errors %} aria-invalid="true"{% endif %} autocomplete="username" autocapitalize="none" spellcheck="false" required>
+                {{ form.username.errors }}
             </div>
             <div class="ks-field">
                 <label for="adminPassword">{% trans "Password" %}</label>
                 {% include "initialize_database/_setup_password.html" with field_id="adminPassword" field_name="password" field_autocomplete="new-password" %}
+                {{ form.password.errors }}
             </div>
             <div class="ks-field">
                 <label for="confirmPassword">{% trans "Confirm password" %}</label>
                 {% include "initialize_database/_setup_password.html" with field_id="confirmPassword" field_name="confirm_password" field_autocomplete="new-password" description_id="setup-password-error" %}
+                {{ form.confirm_password.errors }}
                 <p class="ks-field-error" id="setup-password-error" aria-live="polite" hidden>{% trans "The passwords must match." %}</p>
             </div>
         </div>

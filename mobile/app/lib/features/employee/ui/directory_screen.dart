@@ -96,7 +96,7 @@ class _DirectoryScreenState extends ConsumerState<DirectoryScreen> {
   }
 
   Widget _body(AsyncValue<List<DirectoryEntry>> directory) {
-    final people = directory.value;
+    final people = directory.asData?.value;
     if (people != null) {
       return _DirectoryList(
         people: people,

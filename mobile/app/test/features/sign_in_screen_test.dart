@@ -5,15 +5,19 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderEditable;
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:klockin/core/api/api_failure.dart';
+import 'package:klockin/core/auth/session.dart';
 import 'package:klockin/core/theme/app_theme.dart';
 import 'package:klockin/l10n/app_localizations.dart';
 import 'package:klockin/features/auth/ui/sign_in_screen.dart';
 import 'package:klockin/shared/widgets/app_button.dart';
 
-Widget wrap(Widget child) => ProviderScope(
+Widget wrap(Widget child, {SessionController? session}) => ProviderScope(
+  overrides: [if (session != null) sessionProvider.overrideWith(() => session)],
   child: MaterialApp(
     theme: buildAppTheme(),
     localizationsDelegates: const [
@@ -30,6 +34,34 @@ Widget wrap(Widget child) => ProviderScope(
 final _server = find.byKey(const ValueKey('sign-in-server'));
 final _identity = find.byKey(const ValueKey('sign-in-identity'));
 final _password = find.byKey(const ValueKey('sign-in-password'));
+
+class _SignInFixture extends SessionController {
+  _SignInFixture({this.failure});
+
+  final ApiFailure? failure;
+  String? submittedUsername;
+  String? submittedEmployeeId;
+
+  @override
+  Future<void> signIn({
+    required String rawHost,
+    String? username,
+    String? employeeId,
+    required String password,
+  }) async {
+    submittedUsername = username;
+    submittedEmployeeId = employeeId;
+    final rejection = failure;
+    if (rejection != null) throw rejection;
+  }
+}
+
+Future<void> _tapSignIn(WidgetTester tester) async {
+  final action = find.text('Sign in');
+  await tester.ensureVisible(action);
+  await tester.tap(action);
+  await tester.pumpAndSettle();
+}
 
 void main() {
   testWidgets('first launch exposes an empty server field', (tester) async {
@@ -49,13 +81,82 @@ void main() {
     expect(find.text('Test connection'), findsOneWidget);
   });
 
-  testWidgets('offers username sign-in for existing accounts', (tester) async {
-    await tester.pumpWidget(wrap(const SignInScreen()));
-    await tester.ensureVisible(find.text('Use username instead'));
-    await tester.tap(find.text('Use username instead'));
+  testWidgets('switching to username keeps the typed identity', (tester) async {
+    final session = _SignInFixture();
+    await tester.pumpWidget(wrap(const SignInScreen(), session: session));
+    await tester.enterText(_server, 'https://work.example');
+    await tester.enterText(_identity, ' workspace-admin ');
+    await tester.ensureVisible(find.text('Use username'));
+    await tester.tap(find.text('Use username'));
     await tester.pump();
     expect(find.text('Username'), findsOneWidget);
-    expect(find.text('Use employee ID instead'), findsOneWidget);
+    expect(find.text('Use employee ID'), findsOneWidget);
+
+    await tester.enterText(_password, 'example-password');
+    await _tapSignIn(tester);
+    expect(session.submittedUsername, 'workspace-admin');
+    expect(session.submittedEmployeeId, isNull);
+  });
+
+  testWidgets('temporary password recovery copies only the workplace link', (
+    tester,
+  ) async {
+    final session = _SignInFixture(failure: const ApiPasswordChangeRequired());
+    final messenger = tester.binding.defaultBinaryMessenger;
+    Object? clipboard;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') clipboard = call.arguments;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    await tester.pumpWidget(wrap(const SignInScreen(), session: session));
+    await tester.enterText(_server, 'https://work.example/workspace');
+    await tester.enterText(_identity, 'EMP-010');
+    await tester.enterText(_password, 'temporary-password');
+    await _tapSignIn(tester);
+
+    expect(
+      find.textContaining('use your username and temporary password'),
+      findsOneWidget,
+    );
+    expect(session.submittedEmployeeId, 'EMP-010');
+    expect(tester.widget<TextField>(_password).controller!.text, isEmpty);
+    final copyLink = find.text('Copy workplace sign-in link');
+    expect(copyLink.hitTestable(), findsOneWidget);
+    await tester.tap(copyLink);
+    await tester.pump();
+    expect(clipboard, {'text': 'https://work.example/workspace/login/'});
+  });
+
+  testWidgets('a compact screen can choose username with large text', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      wrap(
+        Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(3)),
+            child: const SignInScreen(),
+          ),
+        ),
+      ),
+    );
+    final useUsername = find.text('Use username');
+    await tester.ensureVisible(useUsername);
+    await tester.tap(useUsername);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Username'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('password visibility can be toggled', (tester) async {
@@ -93,8 +194,9 @@ void main() {
         wrap(
           Builder(
             builder: (context) => MediaQuery(
-              data: MediaQuery.of(context)
-                  .copyWith(textScaler: TextScaler.linear(scale)),
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
               child: const SignInScreen(),
             ),
           ),

@@ -17,6 +17,7 @@ from rest_framework_simplejwt.utils import get_md5_hash_password
 from rest_framework_simplejwt.views import TokenBlacklistView, TokenRefreshView
 
 from employee.models import Employee
+from klockin_api.authentication import TemporaryPasswordRequired
 from klockin_api.docs import document_api
 from klockin_attendance.mobile_audit import MobileAuditDispatchMixin
 from klockin_attendance.models import MobileActivity
@@ -56,6 +57,7 @@ def _employee_login_identity(badge):
 class LoginAPIView(MobileAuditDispatchMixin, APIView):
     mobile_audit_kind = MobileActivity.Kind.LOGIN
     permission_classes = [AllowAny]
+    authentication_classes = []
     # The only unauthenticated write path in the API. django-axes locks an
     # account after repeated *failed* passwords, but counts nothing when the
     # credentials are valid -- so a leaked password can be replayed to mint
@@ -99,13 +101,11 @@ class LoginAPIView(MobileAuditDispatchMixin, APIView):
                         nullable=True,
                     ),
                     "geo_fencing": openapi.Schema(type=openapi.TYPE_BOOLEAN),
-                    "company_id": openapi.Schema(
-                        type=openapi.TYPE_INTEGER, nullable=True
-                    ),
+                    "company_id": openapi.Schema(type=openapi.TYPE_INTEGER),
                 },
             ),
             400: "Missing credentials or invalid device ID",
-            403: "The mobile installation is not permitted for this employee",
+            403: "The account or mobile installation is not ready for sign-in",
         },
         tags=["auth"],
     )
@@ -140,7 +140,7 @@ class LoginAPIView(MobileAuditDispatchMixin, APIView):
                         return Response({"code": exc.code, "detail": str(exc)}, status=exc.status)
 
                 employee = getattr(user, "employee_get", None)
-                if employee is None or (device_id is not None and not employee.is_active):
+                if employee is None or not employee.is_active:
                     return Response(
                         {
                             "code": "employee_required",
@@ -148,28 +148,28 @@ class LoginAPIView(MobileAuditDispatchMixin, APIView):
                         },
                         status=403,
                     )
+                if user.is_new_employee:
+                    raise TemporaryPasswordRequired()
+                company = employee.get_company()
+                if company is None:
+                    return Response(
+                        {
+                            "code": "company_required",
+                            "detail": _(
+                                "Ask your administrator to assign your employee profile to a company."
+                            ),
+                        },
+                        status=403,
+                    )
                 face_detection = False
                 face_detection_image = None
-                geo_fencing = False
-                company_id = None
-                # Each of these is optional configuration: get_company() can
-                # return None, the face_detection and geo_fencing reverse
-                # one-to-ones need not exist, and an ImageField with no file
-                # raises on .url. Narrowed from bare excepts so a genuine
-                # failure in this block is logged instead of silently
-                # degrading the login response.
-                company = employee.get_company()
-                if company is not None:
-                    company_id = company.id
-                    try:
-                        face_detection = company.face_detection.start
-                    except (ObjectDoesNotExist, AttributeError):
-                        pass
-                    # the company's own fence, else the global one
-                    from geofencing.models import GeoFencing
+                try:
+                    face_detection = company.face_detection.start
+                except (ObjectDoesNotExist, AttributeError):
+                    pass
+                from geofencing.models import GeoFencing
 
-                    fence = GeoFencing.for_company(company)
-                    geo_fencing = bool(fence and fence.start)
+                fence = GeoFencing.for_company(company)
                 try:
                     face_detection_image = employee.face_detection.image.url
                 except (ObjectDoesNotExist, AttributeError, ValueError):
@@ -182,8 +182,8 @@ class LoginAPIView(MobileAuditDispatchMixin, APIView):
                     "capabilities": build_capabilities(user),
                     "face_detection": face_detection,
                     "face_detection_image": face_detection_image,
-                    "geo_fencing": geo_fencing,
-                    "company_id": company_id,
+                    "geo_fencing": bool(fence and fence.start),
+                    "company_id": company.pk,
                 }
                 try:
                     with transaction.atomic():
@@ -236,15 +236,14 @@ class PasswordResetAPIView(APIView):
         )
 
     def post(self, request):
-        serializer = PasswordResetSerializer(
-            data=request.data, context={"request": request}
-        )
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=400)
-
-        user = request.user
-        user.set_password(serializer.validated_data["new_password"])
-        user.save()
+        with transaction.atomic():
+            user = get_user_model().objects.select_for_update().get(pk=request.user.pk)
+            serializer = PasswordResetSerializer(
+                data=request.data, context={"user": user}
+            )
+            serializer.is_valid(raise_exception=True)
+            user.set_password(serializer.validated_data["new_password"])
+            user.save(update_fields=["password"])
         return Response({"message": _("Password updated successfully.")}, status=200)
 
 
@@ -290,6 +289,8 @@ class RevocationAwareTokenRefreshSerializer(TokenRefreshSerializer):
                     _("The user's password has been changed."),
                     code="password_changed",
                 )
+            if user.is_new_employee:
+                raise TemporaryPasswordRequired()
         return super().validate(attrs)
 
 

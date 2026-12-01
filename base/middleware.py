@@ -2,7 +2,7 @@
 middleware.py
 """
 
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from django.apps import apps
 from django.conf import settings
@@ -12,6 +12,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import redirect
+from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
 from base.backends import ConfiguredEmailBackend
@@ -246,15 +247,14 @@ class CompanyMiddleware:
         """
         Set the company session data based on the company ID.
         """
-        try:
-            user = request.user.employee_get
-        except Exception:
+        user = getattr(request.user, "employee_get", None)
+        if user is None:
             logout(request)
             messages.error(
                 request,
-                _("An employee related to this user's credentials does not exist."),
+                _("This account needs a linked employee profile. Ask your administrator to finish setup."),
             )
-            return redirect("login/")
+            return redirect("login")
         user_company_id = getattr(
             getattr(user, "employee_work_info", None), "company_id", None
         )
@@ -414,55 +414,42 @@ class CompanyMiddleware:
         # ✅ Store in context
         set_selected_company(company_id)
         company_obj = self._get_company_obj(request, company_id)
-        self._set_company_session(request, company_obj)
+        login_redirect = self._set_company_session(request, company_obj)
+        if login_redirect is not None:
+            return login_redirect
 
         return self.get_response(request)
 
 
+def _is_password_recovery_path(path):
+    return (
+        path.rstrip("/") in {"/forgot-password", "/reset-send-success"}
+        or path.startswith("/accounts/reset/")
+    )
+
+
 class ForcePasswordChangeMiddleware:
-    """
-    Middleware to force password change for new employees.
-    """
+    """Require new employees to set their own password before opening the workspace."""
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
-        excluded_paths = ["/change-password", "/login", "/logout"]
-        if request.path.rstrip("/") in excluded_paths:
+        path = request.path_info
+        if (
+            path.rstrip("/") in {"/change-password", "/login", "/logout"}
+            or _is_password_recovery_path(path)
+            or path.startswith(("/jsi18n/", "/media/", "/static/"))
+        ):
             return self.get_response(request)
 
-        if request.path.startswith(("/jsi18n/", "/media/")):
-            return self.get_response(request)
-
-        if hasattr(request, "user") and request.user.is_authenticated:
-            if getattr(request.user, "is_new_employee", True):
-                # HTMX sub-requests that originate from the change-password page
-                # (e.g. the notification button's hx-trigger="load") must be allowed
-                # through. Without this, the middleware redirects those sub-requests
-                # back to /change-password/, HTMX swaps the full page HTML into the
-                # notification container (which contains yet another notification
-                # button), and the loop repeats indefinitely.
-                hx_current_url = request.headers.get("HX-Current-URL", "")
-                if request.headers.get("HX-Request") and hx_current_url:
-                    current_path = urlparse(hx_current_url).path.rstrip("/")
-                    if current_path in excluded_paths:
-                        return self.get_response(request)
-
-                # For HTMX navigation requests coming from other pages, respond with
-                # HX-Redirect so the browser performs a proper full-page navigation
-                # to /change-password/ instead of swapping partial content, which
-                # would leave the URL and displayed content out of sync.
-                messages.warning(
-                    request,
-                    _("You must change your password before continuing."),
-                )
-                if request.headers.get("HX-Request"):
-                    response = HttpResponse(status=204)
-                    response["HX-Redirect"] = "/change-password/"
-                    return response
-
-                return redirect("change-password")
+        if request.user.is_authenticated and request.user.is_new_employee:
+            destination = reverse("change-password")
+            if request.method == "GET":
+                destination += "?" + urlencode({"next": request.get_full_path()})
+            if request.headers.get("HX-Request"):
+                return HttpResponse(status=204, headers={"HX-Redirect": destination})
+            return redirect(destination)
 
         return self.get_response(request)
 
@@ -484,7 +471,10 @@ class TwoFactorAuthMiddleware:
             "/send-otp",
         ]
 
-        if request.path.rstrip("/") in excluded_paths:
+        if (
+            request.path.rstrip("/") in excluded_paths
+            or _is_password_recovery_path(request.path_info)
+        ):
             return self.get_response(request)
 
         if settings.TWO_FACTORS_AUTHENTICATION:

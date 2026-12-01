@@ -94,7 +94,8 @@ class _LeaveAllocationScreenState extends ConsumerState<LeaveAllocationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final balances = ref.watch(leaveOverviewProvider).value?.balances ?? [];
+    final balances =
+        ref.watch(leaveOverviewProvider).asData?.value.balances ?? [];
     // Preselected, as the handoff draws it and as the apply form does.
     _selected ??= balances.isEmpty ? null : balances.first;
 

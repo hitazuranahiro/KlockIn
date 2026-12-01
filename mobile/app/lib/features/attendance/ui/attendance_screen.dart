@@ -28,7 +28,7 @@ class AttendanceScreen extends ConsumerWidget {
           const AppTopBar(title: 'Records'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.screen),
-            child: _MonthPicker(overview: overview.value),
+            child: _MonthPicker(overview: overview.asData?.value),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.screen),
@@ -74,7 +74,7 @@ class AttendanceScreen extends ConsumerWidget {
   /// failed first load as AsyncLoading carrying an error, so a `when(loading:)`
   /// branch would show a skeleton that never resolves.
   Widget _body(WidgetRef ref, AsyncValue<AttendanceOverview> overview) {
-    final data = overview.value;
+    final data = overview.asData?.value;
     if (data != null) return _AttendanceBody(data: data);
 
     final error = overview.error;

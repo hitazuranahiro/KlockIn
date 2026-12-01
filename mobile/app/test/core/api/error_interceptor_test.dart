@@ -49,11 +49,30 @@ void main() {
     });
   });
 
-  group('403 covers two situations', () {
+  group('403 distinguishes account and access errors', () {
     test('a plain 403 is forbidden', () {
       expect(
         mapError(status: 403, body: {'error': 'No permission'}),
         isA<ApiForbidden>(),
+      );
+    });
+
+    test('account setup failures have distinct recovery messages', () {
+      expect(
+        mapError(status: 403, body: {'code': 'employee_required'}),
+        isA<ApiEmployeeRequired>(),
+      );
+      expect(
+        mapError(status: 403, body: {'code': 'company_required'}),
+        isA<ApiNoCompany>(),
+      );
+      expect(
+        mapError(status: 403, body: {'code': 'password_change_required'}),
+        isA<ApiPasswordChangeRequired>(),
+      );
+      expect(
+        mapError(status: 403, body: {'code': 'device_mismatch'}),
+        isA<ApiDeviceMismatch>(),
       );
     });
 

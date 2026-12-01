@@ -72,8 +72,21 @@
                             {{ form.gender|add_class:"emp-input w-full h-9 px-3 text-xs border border-secondary-200 rounded-md bg-white text-dark-500 appearance-none" }}
                             {{ form.gender.errors }}
                         </div>
+                        <div>
+                            <label class="block text-xs font-medium text-color-600 mb-1" for="id_company">
+                                {% trans "Company" %} <span class="text-primary-600">*</span>
+                            </label>
+                            {{ form.company|add_class:"emp-input w-full h-9 px-3 text-xs border border-secondary-200 rounded-md bg-white text-dark-500" }}
+                            {{ form.company.errors }}
+                        </div>
                     </div>
                 </div>
+
+                <fieldset class="border border-[#ebebeb] rounded-md mb-5 px-3 pb-3">
+                    <legend class="text-sm font-semibold px-1">{% trans "Sign-in password" %}</legend>
+                    <p class="text-sm text-dark-100 mb-3">{% trans "Leave both fields blank to send a password setup invitation. If you set a temporary password instead, share it privately and ask the employee to change it on the web before using the mobile app." %}</p>
+                    {% include 'employee/temporary_password_fields.html' %}
+                </fieldset>
 
                 <div class="border border-[#ebebeb] rounded-md mb-5">
                     <h3 class="text-sm font-semibold bg-[#f3f3f3] px-3 py-3 text-[#333] flex items-center justify-between gap-2 flex-wrap rounded-t-md">
@@ -193,7 +206,7 @@
                 {% trans "Cancel" %}
             </a>
             <button type="submit" class="px-6 py-2 bg-primary-600 rounded-lg text-sm font-medium text-white hover:bg-primary-700 transition-colors shadow-sm">
-                {% trans "Save & Continue" %}
+                {% trans "Create employee" %}
             </button>
         </div>
     </form>

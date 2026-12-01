@@ -44,6 +44,16 @@ from klockin.klockin_middlewares import set_selected_company
 logger = logging.getLogger(__name__)
 
 
+class TemporaryPasswordRequired(PermissionDenied):
+    default_code = "password_change_required"
+    default_detail = {
+        "code": default_code,
+        "detail": _(
+            "Change your temporary password on the KlockIN website, then sign in here."
+        ),
+    }
+
+
 def resolve_company_id(user):
     """The company a tokened request should be scoped to, or None.
 
@@ -104,6 +114,8 @@ class TenantScopedJWTAuthentication(JWTAuthentication):
             return None
 
         user, validated_token = result
+        if user.is_new_employee:
+            raise TemporaryPasswordRequired()
         company_id = resolve_company_id(user)
         if company_id is not None:
             set_selected_company(company_id)

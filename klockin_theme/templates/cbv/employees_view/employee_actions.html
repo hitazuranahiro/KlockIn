@@ -100,4 +100,14 @@
 			<ion-icon name="trash-outline"></ion-icon>
 		</button>
 	{% endif %}
+	{% if perms.employee.change_employee and instance.is_active and instance.employee_user_id_id != request.user.pk %}
+		{% if not instance.employee_user_id_id or instance.employee_user_id.is_active %}
+			<a href="{% url 'employee-set-sign-in-password' instance.id %}"
+			   title="{% trans 'Set sign-in password' %}"
+			   aria-label="{% trans 'Set sign-in password' %}"
+			   class="oh-btn oh-btn--light-bkg oh-btn--sq-sm">
+				<ion-icon name="key-outline" aria-hidden="true"></ion-icon>
+			</a>
+		{% endif %}
+	{% endif %}
 </div>

@@ -15,7 +15,8 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 from os import path
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from smtplib import SMTPException
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunsplit
 
 import pandas as pd
 from dateutil import parser
@@ -23,16 +24,18 @@ from django import forms
 from django.apps import apps
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.models import Group, Permission
 from django.contrib.auth.views import PasswordResetConfirmView, PasswordResetView
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.mail import EmailMessage, EmailMultiAlternatives
 from django.core.management import call_command
 from django.core.validators import validate_ipv46_address
+from django.db import IntegrityError, transaction
 from django.db.models import Count, ProtectedError, Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -46,6 +49,8 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_noop
 from django.views import View
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
 from django.views.generic import RedirectView, TemplateView
 from rest_framework_simplejwt.authentication import JWTAuthentication
@@ -116,6 +121,7 @@ from base.forms import (
     WorkTypeRequestColumnForm,
     WorkTypeRequestCommentForm,
     WorkTypeRequestForm,
+    WorkspaceAdministratorForm,
     find_reset_user,
 )
 from base.import_template_data import import_template_frame, write_import_xlsx
@@ -264,25 +270,10 @@ def is_reportingmanger(request, instance):
 
 
 def initialize_database_condition():
-    """
-    Determines if the database initialization process should be triggered.
-
-    This function checks whether there are any users in the database. If there are no users,
-    or if there are superusers without associated employees, it indicates that the database
-    needs to be initialized.
-
-    Returns:
-        bool: True if the database needs to be initialized, False otherwise.
-    """
-    init_database = not HorillaUser.objects.exists()
-    if not init_database:
-        init_database = True
-        superusers = HorillaUser.objects.filter(is_superuser=True)
-        for user in superusers:
-            if hasattr(user, "employee_get"):
-                init_database = False
-                break
-    return init_database
+    """Return whether the workspace still needs a linked administrator."""
+    return not HorillaUser.objects.filter(
+        is_superuser=True, employee_get__isnull=False
+    ).exists()
 
 
 def _shift_fixture_dates(file_path):
@@ -562,111 +553,169 @@ def load_demo_database(request):
     return redirect("/")
 
 
-def initialize_database(request):
-    """
-    Handles the database initialization process via a user interface.
+def _setup_shell(request, step, **context):
+    return render(
+        request,
+        "initialize_database/klockin_user.html",
+        {"setup_step": f"initialize_database/{step}.html", **context},
+    )
 
-    Parameters:
-        request (HttpRequest): The request object.
 
-    Returns:
-        HttpResponse: The rendered HTML template or a redirect response.
-    """
-    if initialize_database_condition():
-        if request.method == "POST":
-            password = request.POST.get("password")
-            if settings.DB_INIT_PASSWORD == password:
-                request.session["db_init_verified"] = True
-                return redirect(initialize_database_user)
-            else:
-                messages.warning(
-                    request,
-                    _("The password you entered is incorrect. Please try again."),
-                )
-                return HorillaRedirect(request)
-        return render(request, "initialize_database/klockin_user.html")
-    else:
+def _resume_setup(request):
+    user = request.user
+    employee = getattr(user, "employee_get", None)
+    if not (user.is_superuser and user.is_active and employee and employee.is_active):
         return redirect("login")
+
+    if not Company.objects.exists():
+        return _setup_shell(
+            request, "klockin_company", form=CompanyForm(initial={"hq": True})
+        )
+
+    company = employee.get_company()
+    if company is None:
+        return redirect("home-page")
+
+    departments = Department._base_manager.filter(company_id=company)
+    if not departments.exists():
+        return _setup_shell(
+            request,
+            "klockin_department",
+            form=DepartmentForm(initial={"company_id": company}),
+            departments=departments,
+        )
+
+    job_positions = JobPosition._base_manager.filter(department_id__company_id=company)
+    if not job_positions.exists():
+        return _setup_shell(
+            request,
+            "klockin_job_position",
+            form=JobPositionMultiForm(initial={"company_id": company}),
+            job_positions=job_positions,
+            company=company,
+        )
+    return redirect("home-page")
+
+
+@never_cache
+@sensitive_post_parameters("password")
+def initialize_database(request):
+    """Unlock or resume the workspace setup wizard."""
+    if not initialize_database_condition():
+        return _resume_setup(request)
+
+    if request.method == "POST":
+        password = request.POST.get("password", "")
+        expected = settings.DB_INIT_PASSWORD
+        if expected and hmac.compare_digest(expected.encode(), password.encode()):
+            request.session.cycle_key()
+            request.session["db_init_verified"] = True
+            if request.headers.get("HX-Request"):
+                return redirect("initialize-database-user")
+            return redirect("initialize-database")
+        messages.warning(
+            request,
+            _("The password you entered is incorrect. Please try again."),
+        )
+        if request.headers.get("HX-Request"):
+            return render(request, "initialize_database/_setup_unlock.html")
+        return redirect("initialize-database")
+
+    if request.session.get("db_init_verified"):
+        return _setup_shell(
+            request, "klockin_user_signup", form=WorkspaceAdministratorForm()
+        )
+    return _setup_shell(request, "_setup_unlock")
 
 
 @database_init_required
 @hx_request_required
+@never_cache
+@sensitive_post_parameters("password", "confirm_password")
+@sensitive_variables("data", "form")
 def initialize_database_user(request):
-    """
-    Handles the user creation step during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-
-    Returns:
-        HttpResponse: The rendered HTML template for company creation or user signup.
-    """
-    if request.method == "POST":
-        form_data = request.POST
-        username = form_data.get("username")
-        password = form_data.get("password")
-        confirm_password = form_data.get("confirm_password")
-        if password != confirm_password:
-            return render(request, "initialize_database/klockin_user_signup.html")
-        first_name = form_data.get("firstname")
-        last_name = form_data.get("lastname")
-        badge_id = form_data.get("badge_id")
-        email = form_data.get("email")
-        phone = form_data.get("phone")
-        user = HorillaUser.objects.filter(username=username).first()
-        if user and not hasattr(user, "employee_get"):
-            user.delete()
-        user = HorillaUser.objects.create_superuser(
-            username=username, email=email, password=password
-        )
-        employee = Employee()
-        employee.employee_user_id = user
-        employee.badge_id = badge_id
-        employee.employee_first_name = first_name
-        employee.employee_last_name = last_name
-        employee.email = email
-        employee.phone = phone
-        employee.save()
-        request.session.pop("db_init_verified", None)
-        user = authenticate(request, username=username, password=password)
-        login(request, user)
-        return render(
-            request,
-            "initialize_database/klockin_company.html",
-            {"form": CompanyForm(initial={"hq": True})},
-        )
-    return render(request, "initialize_database/klockin_user_signup.html")
+    """Create the workspace administrator and employee profile together."""
+    form = WorkspaceAdministratorForm(
+        request.POST if request.method == "POST" else None
+    )
+    if request.method == "POST" and form.is_valid():
+        data = form.cleaned_data
+        try:
+            with transaction.atomic():
+                # Serialize competing setup requests on a row present even
+                # before the first user is created.
+                ContentType.objects.select_for_update().get(
+                    app_label=HorillaUser._meta.app_label,
+                    model=HorillaUser._meta.model_name,
+                )
+                if not initialize_database_condition():
+                    return HttpResponse(
+                        status=204, headers={"HX-Redirect": reverse("login")}
+                    )
+                user = HorillaUser.objects.create_superuser(
+                    username=data["username"],
+                    email=data["email"],
+                    password=data["password"],
+                    first_name=data["firstname"],
+                    last_name=data["lastname"],
+                )
+                Employee.objects.create(
+                    employee_user_id=user,
+                    badge_id=data["badge_id"],
+                    employee_first_name=data["firstname"],
+                    employee_last_name=data["lastname"],
+                    email=data["email"],
+                    phone=data["phone"],
+                )
+        except (IntegrityError, ValidationError):
+            form.add_error(
+                None, _("The administrator could not be created. Check the username and employee details, then try again.")
+            )
+        else:
+            request.session.pop("db_init_verified", None)
+            login(request, user, backend="base.auth_backends.CompanyScopedBackend")
+            return render(
+                request,
+                "initialize_database/klockin_company.html",
+                {"form": CompanyForm(initial={"hq": True})},
+            )
+    return render(request, "initialize_database/klockin_user_signup.html", {"form": form})
 
 
 @superuser_required
 @hx_request_required
 def initialize_database_company(request):
-    """
-    Handles the company creation step during database initialization.
-
-    Parameters:
-        request (HttpRequest): The request object.
-
-    Returns:
-        HttpResponse: The rendered HTML template for department creation or company creation.
-    """
-    form = CompanyForm()
-    if request.method == "POST":
-        form = CompanyForm(request.POST, request.FILES)
-        if form.is_valid():
-            company = form.save()
-            try:
-                employee = request.user.employee_get
-                employee.employee_work_info.company_id = company
-                employee.employee_work_info.save()
-            except Exception:
-                logger.exception(
-                    "initialize database: could not attach creator to company"
+    """Create the setup company and link the administrator's employee record."""
+    form = CompanyForm(
+        request.POST if request.method == "POST" else None,
+        request.FILES if request.method == "POST" else None,
+        initial={"hq": True},
+    )
+    if request.method == "POST" and form.is_valid():
+        employee = request.user.employee_get
+        try:
+            with transaction.atomic():
+                work_info, _created = (
+                    EmployeeWorkInformation._base_manager.select_for_update()
+                    .get_or_create(employee_id=employee)
                 )
+                company = work_info.company_id
+                if company is None:
+                    company = form.save()
+                    work_info.company_id = company
+                    work_info.save(update_fields=["company_id"])
+        except (IntegrityError, ValidationError):
+            form.add_error(
+                None, _("The company could not be linked to your administrator. Check the company details and try again.")
+            )
+        else:
             return render(
                 request,
                 "initialize_database/klockin_department.html",
-                {"form": DepartmentForm(initial={"company_id": company})},
+                {
+                    "form": DepartmentForm(initial={"company_id": company}),
+                    "departments": Department._base_manager.filter(company_id=company),
+                },
             )
     return render(request, "initialize_database/klockin_company.html", {"form": form})
 
@@ -864,31 +913,40 @@ LOGIN_FORM_STATE_KEY = "login_form_state"
 
 
 def _login_failed(request, username="", field_errors=None):
-    """
-    Redirect back to the login page after a failed attempt.
-
-    The username and any field-level errors ride across the redirect in the
-    session (popped by the next GET), so the page keeps what was typed and
-    says which field needs attention. The password is never stored.
-    """
+    """Keep the username, errors, and requested destination for the retry."""
     request.session[LOGIN_FORM_STATE_KEY] = {
         "username": (username or "")[:150],
         "field_errors": field_errors or {},
     }
+    if request.GET:
+        return redirect(f"{reverse('login')}?{request.GET.urlencode()}")
     return redirect("login")
 
 
+def _local_destination(request, target, extra_query=""):
+    if not url_has_allowed_host_and_scheme(
+        target,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return "/"
+    destination = urlsplit(target)
+    if not destination.path.startswith("/"):
+        return "/"
+    query = "&".join(part for part in (destination.query, extra_query) if part)
+    path = urlunsplit(("", "", destination.path, query, destination.fragment))
+    if not url_has_allowed_host_and_scheme(path, allowed_hosts=set()):
+        return "/"
+    return path
+
+
+@never_cache
+@sensitive_post_parameters("password")
 def login_user(request):
-    """
-    Handles user login and authentication.
-    """
+    """Authenticate a KlockIN user and open their requested page."""
     if request.method == "POST":
         username = (request.POST.get("username") or "").strip()
         password = request.POST.get("password") or ""
-        next_url = request.GET.get("next", "/")
-        query_params = request.GET.dict()
-        query_params.pop("next", None)
-        params = urlencode(query_params)
 
         field_errors = {}
         if not username:
@@ -899,13 +957,7 @@ def login_user(request):
             return _login_failed(request, username, field_errors)
 
         user = authenticate(request, username=username, password=password)
-
         if not user:
-            # One message for every failure mode. Distinguishing "blocked" from
-            # "invalid" told an unauthenticated caller which usernames exist,
-            # which is what turns a password-guessing attempt into a targeted
-            # one. Blocked users are told to contact their administrator via
-            # the same text rather than being confirmed as real accounts.
             messages.error(request, _("Invalid username or password."))
             return _login_failed(
                 request,
@@ -917,31 +969,25 @@ def login_user(request):
         if employee is None:
             messages.error(
                 request,
-                _("An employee related to this user's credentials does not exist."),
+                _("This account needs a linked employee profile. Ask your administrator to finish setup."),
             )
             return _login_failed(request, username)
         if not employee.is_active:
             messages.warning(
                 request,
-                _(
-                    "This user is archived. Please contact the manager for more information."
-                ),
+                _("Your employee account is archived. Contact your administrator."),
             )
             return _login_failed(request, username)
 
         login(request, user)
-
         messages.success(request, _("Login successful."))
 
-        # Ensure `next_url` is a safe local URL
-        if not url_has_allowed_host_and_scheme(
-            next_url, allowed_hosts={request.get_host()}
-        ):
-            next_url = "/"
+        if user.is_superuser and not Company.objects.exists():
+            return redirect("initialize-database")
 
-        if params:
-            next_url += f"?{params}"
-        return redirect(next_url)
+        params = request.GET.copy()
+        next_url = params.pop("next", ["/"])[-1]
+        return redirect(_local_destination(request, next_url, params.urlencode()))
 
     form_state = request.session.pop(LOGIN_FORM_STATE_KEY, None) or {}
     return render(
@@ -971,14 +1017,6 @@ def include_employee_instance(request, form):
     return form
 
 
-def mask_email(email):
-    """j***@acme.com: the first character of the name and the whole domain."""
-    name, _sep, domain = email.partition("@")
-    if not domain:
-        return email
-    return f"{name[:1]}***@{domain}"
-
-
 def reset_send_success(request):
     return render(request, "reset_send.html")
 
@@ -995,118 +1033,77 @@ class HorillaPasswordResetView(PasswordResetView):
     email_template_name = "base/mail_templates/password_reset_email.txt"
     html_email_template_name = "base/mail_templates/password_reset_email.html"
 
+    def send_reset_email(self, form, from_email, user=None):
+        try:
+            form.save(
+                use_https=self.request.is_secure(),
+                token_generator=self.token_generator,
+                from_email=from_email,
+                email_template_name=self.email_template_name,
+                subject_template_name=self.subject_template_name,
+                request=self.request,
+                html_email_template_name=self.html_email_template_name,
+                extra_email_context=self.extra_email_context,
+                user=user,
+            )
+        except (SMTPException, OSError):
+            logger.warning("Password reset mail could not be sent", exc_info=True)
+
     def form_valid(self, form):
-        email_backend = ConfiguredEmailBackend()
-        default = "base.backends.ConfiguredEmailBackend"
-        is_default_backend = True
-        EMAIL_BACKEND = getattr(settings, "EMAIL_BACKEND", "")
-        if EMAIL_BACKEND and default != EMAIL_BACKEND:
-            is_default_backend = False
-        if is_default_backend and not email_backend.configuration:
-            messages.error(self.request, _("Primary mail server is not configured"))
-            return redirect("forgot-password")
+        from_email = None
+        if settings.EMAIL_BACKEND == "base.backends.ConfiguredEmailBackend":
+            backend = ConfiguredEmailBackend()
+            if not backend.configuration:
+                messages.warning(
+                    self.request,
+                    _("Email recovery is unavailable. Contact your administrator to reset your password."),
+                )
+                return redirect("forgot-password")
+            from_email = backend.dynamic_from_email_with_display_name
 
-        user = find_reset_user(form.cleaned_data["email"])
-        if not user:
-            messages.error(
-                self.request,
-                _(
-                    "No account found with this username or email. "
-                    "Check it and try again."
-                ),
-            )
-            return redirect("forgot-password")
-        opts = {
-            "use_https": self.request.is_secure(),
-            "token_generator": self.token_generator,
-            "from_email": email_backend.dynamic_from_email_with_display_name,
-            "email_template_name": self.email_template_name,
-            "subject_template_name": self.subject_template_name,
-            "request": self.request,
-            "html_email_template_name": self.html_email_template_name,
-            "extra_email_context": self.extra_email_context,
-        }
-        form.save(**opts)
-        if not form.sent_to_email:
-            messages.error(
-                self.request,
-                _("This account has no email address to send the reset link to."),
-            )
-            return redirect("forgot-password")
-        # Masked (j***@acme.com): this page is reached without logging in, so
-        # the full address of whoever owns the username is not shown.
-        messages.success(
-            self.request,
-            _("Password reset link sent to %(email)s")
-            % {"email": mask_email(form.sent_to_email)},
-        )
-        if self.request.user.is_authenticated:
-            return HorillaRedirect(self.request)
-
-        return redirect(reverse_lazy("reset-send-success"))
+        self.send_reset_email(form, from_email)
+        return redirect(self.success_url)
 
 
 @method_decorator(login_required, name="dispatch")
-class EmployeePasswordResetView(PasswordResetView):
-    """
-    Horilla View for Employee Reset Password
-    """
-
-    template_name = "forgot_password.html"
-    form_class = PassWordResetForm
-    subject_template_name = "base/mail_templates/password_reset_subject.txt"
-    email_template_name = "base/mail_templates/password_reset_email.txt"
-    html_email_template_name = "base/mail_templates/password_reset_email.html"
+@method_decorator(require_http_methods(["POST"]), name="dispatch")
+class EmployeePasswordResetView(HorillaPasswordResetView):
+    """Send a reset link to an employee whose account the caller may manage."""
 
     def form_valid(self, form):
-        try:
-            email_backend = ConfiguredEmailBackend()
-            default = "base.backends.ConfiguredEmailBackend"
-            is_default_backend = True
-            EMAIL_BACKEND = getattr(settings, "EMAIL_BACKEND", "")
-            if EMAIL_BACKEND and default != EMAIL_BACKEND:
-                is_default_backend = False
-            if is_default_backend and not email_backend.configuration:
-                messages.error(self.request, _("Primary mail server is not configured"))
-                return HorillaRedirect(self.request)
+        from employee.cbv.accessibility import can_manage_employee_login
 
-            user = find_reset_user(form.cleaned_data["email"])
-            # Previously had no server-side authorization at all -- the
-            # trigger menu item is hidden client-side via
-            # employee.cbv.accessibility.password_reset_accessibility, but
-            # that alone never stopped a direct POST for an arbitrary
-            # employee's email. Enforce the same rule server-side: only the
-            # employee themselves, someone who manages them, or a user who
-            # can add employees may trigger this.
-            target_employee = (
-                Employee.objects.filter(employee_user_id=user).first() if user else None
-            )
-            authorized = target_employee is not None and (
-                self.request.user.has_perm("employee.add_employee")
-                or check_manager(self.request.user.employee_get, target_employee)
-                or self.request.user == user
-            )
-            if user and authorized:
-                opts = {
-                    "use_https": self.request.is_secure(),
-                    "token_generator": self.token_generator,
-                    "from_email": email_backend.dynamic_from_email_with_display_name,
-                    "email_template_name": self.email_template_name,
-                    "subject_template_name": self.subject_template_name,
-                    "request": self.request,
-                    "html_email_template_name": self.html_email_template_name,
-                    "extra_email_context": self.extra_email_context,
-                }
-                form.save(**opts)
-            messages.success(
-                self.request,
-                _("If your account exists, a password reset link has been sent"),
-            )
-            return HorillaRedirect(self.request)
+        request = self.request
+        user = find_reset_user(form.cleaned_data["email"])
+        employee = (
+            Employee.objects.filter(employee_user_id=user).first() if user else None
+        )
+        if not employee or (
+            user != request.user and not can_manage_employee_login(request, employee)
+        ):
+            messages.error(request, _("You cannot request a reset for that employee."))
+            return HorillaRedirect(request)
 
-        except Exception as e:
-            messages.error(self.request, _("Something went wrong....."))
-            return HorillaRedirect(self.request)
+        from_email = None
+        if settings.EMAIL_BACKEND == "base.backends.ConfiguredEmailBackend":
+            backend = ConfiguredEmailBackend()
+            if not backend.configuration:
+                messages.error(
+                    request,
+                    _("Email recovery is unavailable. Use the employee sign-in settings to set a temporary password."),
+                )
+                return HorillaRedirect(request)
+            from_email = backend.dynamic_from_email_with_display_name
+
+        self.send_reset_email(form, from_email, user=user)
+        if form.sent_to_email:
+            messages.success(request, _("Password reset email sent."))
+        else:
+            messages.error(
+                request,
+                _("The reset email could not be sent. Check the employee email and workspace mail settings."),
+            )
+        return HorillaRedirect(request)
 
 
 setattr(PasswordResetConfirmView, "template_name", "reset_password.html")
@@ -1115,69 +1112,69 @@ setattr(PasswordResetConfirmView, "success_url", "/")
 
 
 @login_required
+@never_cache
+@sensitive_post_parameters("old_password", "new_password", "confirm_password")
+@sensitive_variables("form")
 def change_password(request):
-    """
-    Handles the password change process for a logged-in user.
-
-    Args:
-        request (HttpRequest): The HTTP request object containing metadata about
-                               the request and user.
-
-    Returns:
-        HttpResponse: Renders the password change form if the request method is GET or
-                      the form is invalid. If the form is valid and the password is changed
-                      successfully, the page reloads with a success message.
-    """
+    """Set a new password and keep the current browser session signed in."""
     user = request.user
-    form = ChangePasswordForm(user=user)
-    if request.method == "POST":
-        form = ChangePasswordForm(user, request.POST)
-        if form.is_valid():
-            new_password = form.cleaned_data["new_password"]
-            user.set_password(new_password)
-            user.save()
-            user = authenticate(request, username=user.username, password=new_password)
-            if hasattr(user, "is_new_employee"):
-                user.is_new_employee = False
-                user.save()
-            login(request, user)
-            messages.success(request, _("Password changed successfully"))
-            return HttpResponse("<script>window.location.href='/';</script>")
-        return render(request, "base/auth/password_change_form.html", {"form": form})
+    first_sign_in = user.is_new_employee
+    form = ChangePasswordForm(
+        user=user, data=request.POST if request.method == "POST" else None
+    )
+    if request.method == "POST" and form.is_valid():
+        user.set_password(form.cleaned_data["new_password"])
+        user.is_new_employee = False
+        user.save(update_fields=["password", "is_new_employee"])
+        update_session_auth_hash(request, user)
+        messages.success(request, _("Password changed successfully"))
+        destination = _local_destination(request, request.GET.get("next", "/"))
+        if request.headers.get("HX-Request"):
+            return HttpResponse(status=204, headers={"HX-Redirect": destination})
+        return redirect(destination)
 
-    return render(request, "base/auth/password_change.html", {"form": form})
+    context = {"form": form}
+    if first_sign_in:
+        return render(request, "klockin/first_password.html", context)
+    if request.method == "POST" and request.headers.get("HX-Request"):
+        return render(request, "base/auth/password_change_form.html", context)
+    return render(request, "base/auth/password_change.html", context)
 
 
 @login_required
+@never_cache
+@sensitive_post_parameters("password")
+@sensitive_variables("form")
 def change_username(request):
-    """
-    Handles the username change process for a logged-in user.
-
-    Args:
-        request (HttpRequest): The HTTP request object containing metadata about
-                               the request and user.
-
-    Returns:
-        HttpResponse: Renders the username change form if the request method is GET or
-                      the form is invalid. If the form is valid and the password is changed
-                      successfully, the page reloads with a success message.
-    """
+    """Change the current user's sign-in name."""
     user = request.user
-    form = ChangeUsernameForm(user=user, initial={"old_username": user.username})
-    if request.method == "POST":
-        form = ChangeUsernameForm(user, request.POST)
-        if form.is_valid():
-            new_username = form.cleaned_data["username"]
-            user.username = new_username
-            user.save()
-            if hasattr(user, "is_new_employee"):
-                user.is_new_employee = False
-                user.save()
+    form = ChangeUsernameForm(
+        user=user,
+        initial={"old_username": user.username},
+        data=request.POST if request.method == "POST" else None,
+    )
+    hx_request = request.headers.get("HX-Request")
+    if request.method == "POST" and form.is_valid():
+        original_username = user.username
+        user.username = form.cleaned_data["username"]
+        try:
+            with transaction.atomic():
+                user.save(update_fields=["username"])
+        except IntegrityError:
+            user.username = original_username
+            form.add_error("username", _("This username is already in use."))
+        else:
             messages.success(request, _("Username changed successfully"))
-            return HttpResponse("<script>window.location.href='/';</script>")
-        return render(request, "base/auth/username_change_form.html", {"form": form})
+            if hx_request:
+                return HttpResponse(status=204, headers={"HX-Redirect": "/"})
+            return redirect("home-page")
 
-    return render(request, "base/auth/username_change.html", {"form": form})
+    template = (
+        "base/auth/username_change_form.html"
+        if request.method == "POST" and hx_request
+        else "base/auth/username_change.html"
+    )
+    return render(request, template, {"form": form})
 
 
 def two_factor_auth(request):

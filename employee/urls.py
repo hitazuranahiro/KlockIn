@@ -151,7 +151,7 @@ urlpatterns = [
     ),
     path(
         "employee-create-personal-info/",
-        views.employee_create_update_personal_info,
+        views.employee_create_personal_info,
         name="employee-create-personal-info",
     ),
     path(
@@ -213,6 +213,11 @@ urlpatterns = [
         "employee-bulk-archive/",
         views.employee_bulk_archive,
         name="employee-bulk-archive",
+    ),
+    path(
+        "employee-set-sign-in-password/<int:emp_id>/",
+        views.employee_set_sign_in_password,
+        name="employee-set-sign-in-password",
     ),
     path(
         "employee-reset-password-admin/<int:emp_id>/",

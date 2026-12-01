@@ -52,8 +52,17 @@ class ErrorInterceptor extends Interceptor {
       case 401:
         return const ApiUnauthenticated();
       case 403:
-        if (body is Map && body['code'] == 'device_mismatch') {
-          return const ApiDeviceMismatch();
+        if (body is Map) {
+          switch (body['code']) {
+            case 'device_mismatch':
+              return const ApiDeviceMismatch();
+            case 'employee_required':
+              return const ApiEmployeeRequired();
+            case 'company_required':
+              return const ApiNoCompany();
+            case 'password_change_required':
+              return const ApiPasswordChangeRequired();
+          }
         }
         // The tenant-scoped auth class refuses accounts with no company. The
         // user cannot fix that themselves, so it must not look like a

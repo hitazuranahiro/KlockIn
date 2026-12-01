@@ -23,7 +23,7 @@ class PayslipDetailScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final payslip = ref.watch(payslipProvider(payslipId));
     final symbol = ref.watch(currencySymbolProvider);
-    final loaded = payslip.value;
+    final loaded = payslip.asData?.value;
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -46,7 +46,7 @@ class PayslipDetailScreen extends ConsumerWidget {
     AsyncValue<PayslipDetail> payslip,
     String? symbol,
   ) {
-    final data = payslip.value;
+    final data = payslip.asData?.value;
     if (data != null) return _DetailBody(detail: data, symbol: symbol);
 
     final error = payslip.error;

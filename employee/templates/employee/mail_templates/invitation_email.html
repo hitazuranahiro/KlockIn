@@ -94,6 +94,7 @@
                                     <tr>
                                         <td style="padding: 14px 16px; font-size: 13px; line-height: 1.6; color: #4b5563">
                                             <strong style="color: #111827">{% translate "Username" %}:</strong> {{ user.get_username }}<br />
+                                            {% translate "Set your password from this link before signing in to the web or mobile app." %}<br />
                                             {% blocktranslate with hours=valid_hours %}This link works for {{ hours }} hours and can be used once.{% endblocktranslate %}
                                         </td>
                                     </tr>

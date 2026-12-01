@@ -46,7 +46,7 @@ class PayslipsScreen extends ConsumerWidget {
     AsyncValue<List<PayslipSummary>> payslips,
     String? symbol,
   ) {
-    final data = payslips.value;
+    final data = payslips.asData?.value;
     if (data != null) return _PayslipsBody(payslips: data, symbol: symbol);
 
     final error = payslips.error;

@@ -10,6 +10,7 @@ from itertools import chain, groupby
 
 import pandas as pd
 from django.apps import apps
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.db import connection, models, transaction
 from django.utils.translation import gettext as _
@@ -584,26 +585,28 @@ def send_employee_invitation(employee, host, is_secure):
     success path (e.g. employee creation).
     """
     user = employee.employee_user_id
-    if not user:
-        return False
-    email_backend = ConfiguredEmailBackend()
-    if not email_backend.configuration:
+    if not user or not user.is_active or not employee.is_active:
         return False
     form = PassWordResetForm(data={"email": user.username})
     if not form.is_valid():
         return False
     try:
-        user.is_new_employee = True
-        user.save(update_fields=["is_new_employee"])
+        from_email = None
+        if settings.EMAIL_BACKEND == "base.backends.ConfiguredEmailBackend":
+            email_backend = ConfiguredEmailBackend()
+            if not email_backend.configuration:
+                return False
+            from_email = email_backend.dynamic_from_email_with_display_name
         form.save(
             domain_override=host,
             use_https=is_secure,
-            from_email=email_backend.dynamic_from_email_with_display_name,
+            from_email=from_email,
             email_template_name="employee/mail_templates/invitation_email.txt",
             subject_template_name="employee/mail_templates/invitation_subject.txt",
             html_email_template_name="employee/mail_templates/invitation_email.html",
+            user=user,
         )
-        return True
+        return bool(form.sent_to_email)
     except Exception:
         logger.error("Failed to send invitation email to %s", employee, exc_info=True)
         return False

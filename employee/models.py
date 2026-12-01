@@ -14,7 +14,7 @@ from django.contrib.auth.models import Permission
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models.query import QuerySet
 from django.db.models.signals import post_save
 from django.dispatch import receiver
@@ -831,43 +831,37 @@ class Employee(models.Model):
         if request and not self.is_active and self.get_archive_condition() is not False:
             self.is_active = True
             super().save(*args, **kwargs)
-        employee = self
-
-        if employee.employee_user_id is None:
-            # Create user if no corresponding user exists
-            username = self.email
-            password = generate_random_password()
-
-            # The email is unique among Employees, but an unrelated
-            # HorillaUser can already own it as a username -- e.g. an
-            # orphaned account left behind by a deleted employee. Fall back
-            # to a random username rather than crashing on the uniqueness
-            # constraint; email stays the real address either way.
-            if HorillaUser.objects.filter(username=username).exists():
-                username = generate_unique_fallback_username()
-
-            user = HorillaUser.objects.create_user(
-                username=username,
-                email=self.email,
-                password=password,
-                is_new_employee=True,
-            )
-            if not user:
-                user = HorillaUser.objects.create_user(
-                    username=username, email=self.email, password=password
-                )
-            self.employee_user_id = user
-            # default permissions
-            change_ownprofile = Permission.objects.get(codename="change_ownprofile")
-            view_ownprofile = Permission.objects.get(codename="view_ownprofile")
-            user.user_permissions.add(view_ownprofile)
-            user.user_permissions.add(change_ownprofile)
-
+        if self.employee_user_id_id is None:
+            self.ensure_login_account()
         if not hasattr(self, "employee_work_info"):
             EmployeeWorkInformation.objects.get_or_create(employee_id=self)
             return self.save()
-
         return self
+
+    @transaction.atomic
+    def ensure_login_account(self):
+        """Create and persist a login if this employee does not already have one."""
+        employee = Employee._base_manager.select_for_update().get(pk=self.pk)
+        if employee.employee_user_id_id:
+            self.employee_user_id = employee.employee_user_id
+            return self.employee_user_id
+
+        username = employee.email
+        if HorillaUser.objects.filter(username=username).exists():
+            username = generate_unique_fallback_username()
+        user = HorillaUser.objects.create_user(
+            username=username,
+            email=employee.email,
+            password=generate_random_password(),
+            is_new_employee=True,
+        )
+        user.user_permissions.add(
+            Permission.objects.get(codename="view_ownprofile"),
+            Permission.objects.get(codename="change_ownprofile"),
+        )
+        Employee._base_manager.filter(pk=employee.pk).update(employee_user_id=user)
+        self.employee_user_id = user
+        return user
 
 
 class EmployeeTag(HorillaModel):
