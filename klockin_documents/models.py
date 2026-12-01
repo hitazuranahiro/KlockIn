@@ -73,6 +73,7 @@ class DocumentRequest(HorillaModel):
         """
         Meta class to add additional options
         """
+        db_table = "klockin_documents_documentrequest"
 
         verbose_name = _("Document Request")
         verbose_name_plural = _("Document Requests")
@@ -123,6 +124,7 @@ class Document(HorillaModel):
         """
         Meta class to add additional options
         """
+        db_table = "klockin_documents_document"
 
         verbose_name = _("Document")
         verbose_name_plural = _("Documents")

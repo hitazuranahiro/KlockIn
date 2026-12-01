@@ -10,6 +10,7 @@ class LDAPSettings(models.Model):
     base_dn = models.CharField(max_length=255, default="ou=users,dc=horilla,dc=com")
 
     class Meta:
+        db_table = "klockin_ldap_ldapsettings"
         verbose_name = "LDAP Settings"
 
     def __str__(self):

@@ -17,10 +17,10 @@ class WorkspaceTourTests(TestCase):
         )
         make_employee(company=make_company(), email=cls.admin.email, user=cls.admin)
 
-    def test_relocated_app_keeps_its_tables_and_migration_label(self):
+    def test_relocated_app_keeps_its_label_with_klockin_table(self):
         config = apps.get_app_config("horilla_tour")
         self.assertEqual(config.name, "klockin.tours")
-        self.assertEqual(Tour._meta.db_table, "horilla_tour_tour")
+        self.assertEqual(Tour._meta.db_table, "klockin_tour_tour")
 
     def test_bundled_tours_match_each_workspace(self):
         self.client.force_login(self.admin)

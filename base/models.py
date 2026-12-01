@@ -2110,6 +2110,9 @@ class HorillaMailTemplate(HorillaModel):
     def __str__(self) -> str:
         return f"{self.title}"
 
+    class Meta:
+        db_table = "base_klockinmailtemplate"
+
 
 class DynamicEmailConfiguration(HorillaModel):
     """

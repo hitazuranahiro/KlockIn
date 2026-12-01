@@ -32,6 +32,9 @@ class ToggleColumn(HorillaModel):
     def __str__(self) -> str:
         return str(self.user_id.employee_get)
 
+    class Meta:
+        db_table = "klockin_views_togglecolumn"
+
 
 class ActiveTab(HorillaModel):
     """
@@ -40,6 +43,9 @@ class ActiveTab(HorillaModel):
 
     path = models.CharField(max_length=256)
     tab_target = models.CharField(max_length=256)
+
+    class Meta:
+        db_table = "klockin_views_activetab"
 
 
 class ActiveGroup(HorillaModel):
@@ -50,6 +56,9 @@ class ActiveGroup(HorillaModel):
     path = models.CharField(max_length=256)
     group_target = models.CharField(max_length=256)
     group_by_field = models.CharField(max_length=256)
+
+    class Meta:
+        db_table = "klockin_views_activegroup"
 
 
 class SavedFilter(HorillaModel):
@@ -78,6 +87,9 @@ class SavedFilter(HorillaModel):
     def __str__(self) -> str:
         return str(self.title)
 
+    class Meta:
+        db_table = "klockin_views_savedfilter"
+
 
 class ActiveView(HorillaModel):
     """
@@ -89,6 +101,9 @@ class ActiveView(HorillaModel):
 
     def save(self, *args, **kwargs):
         return super().save(*args, **kwargs)
+
+    class Meta:
+        db_table = "klockin_views_activeview"
 
 
 class ColumnOrder(HorillaModel):
@@ -106,3 +121,6 @@ class ColumnOrder(HorillaModel):
 
     def __str__(self) -> str:
         return str(self.employee)
+
+    class Meta:
+        db_table = "klockin_views_columnorder"

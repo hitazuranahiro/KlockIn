@@ -3,11 +3,35 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
+from klockin.model_fields import ManyToManyWithColumns
+
 
 class HorillaUser(AbstractUser):
     is_new_employee = models.BooleanField(default=False)
+    groups = ManyToManyWithColumns(
+        "auth.Group",
+        verbose_name=_("groups"),
+        blank=True,
+        help_text=_(
+            "The groups this user belongs to. A user will get all permissions "
+            "granted to each of their groups."
+        ),
+        related_name="user_set",
+        related_query_name="user",
+        through_columns={"horillauser": "klockinuser_id"},
+    )
+    user_permissions = ManyToManyWithColumns(
+        "auth.Permission",
+        verbose_name=_("user permissions"),
+        blank=True,
+        help_text=_("Specific permissions for this user."),
+        related_name="user_set",
+        related_query_name="user",
+        through_columns={"horillauser": "klockinuser_id"},
+    )
 
     class Meta:
+        db_table = "klockin_auth_klockinuser"
         swappable = "AUTH_USER_MODEL"
         verbose_name = _("User")
         verbose_name_plural = _("Users")
@@ -54,3 +78,6 @@ class DocumentExportPreference(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="document_export_preference"
     )
     preferences = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = "klockin_auth_documentexportpreference"

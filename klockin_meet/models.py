@@ -124,6 +124,7 @@ class GoogleCloudCredential(models.Model):
         Defines the verbose name for display and sets a unique constraint
         on the combination of `project_id` and `company_id`.
         """
+        db_table = "klockin_meet_googlecloudcredential"
 
         verbose_name = "Google Cloud Credential"
         verbose_name_plural = "Google Cloud Credentials"
@@ -207,6 +208,9 @@ class GoogleCredential(HorillaModel, NoPermissionModel):
         """
         return f"Google credential - {self.employee_id}"
 
+    class Meta:
+        db_table = "klockin_meet_googlecredential"
+
 
 class GoogleMeeting(HorillaModel):
     """
@@ -239,11 +243,15 @@ class GoogleMeeting(HorillaModel):
         Orders meetings by start time in descending order and creates indexes
         on `employee_id` and `start_time`, as well as `event_id` for optimized queries.
         """
+        db_table = "klockin_meet_googlemeeting"
 
         ordering = ["-start_time"]
         indexes = [
-            models.Index(fields=["employee_id", "start_time"]),
-            models.Index(fields=["event_id"]),
+            models.Index(
+                fields=["employee_id", "start_time"],
+                name="klockin_mee_employe_32e027_idx",
+            ),
+            models.Index(fields=["event_id"], name="klockin_mee_event_i_4a80d4_idx"),
         ]
 
     def __str__(self):
@@ -409,6 +417,9 @@ if apps.is_installed("recruitment"):
         )
         meeting = models.OneToOneField(GoogleMeeting, on_delete=models.CASCADE)
 
+        class Meta:
+            db_table = "klockin_meet_interviewmeetinglink"
+
 
 if apps.is_installed("pms"):
     from pms.models import Meetings
@@ -418,3 +429,6 @@ if apps.is_installed("pms"):
             Meetings, on_delete=models.CASCADE, related_name="google_meeting"
         )
         google_meeting = models.OneToOneField(GoogleMeeting, on_delete=models.CASCADE)
+
+        class Meta:
+            db_table = "klockin_meet_pmsmeetinglink"

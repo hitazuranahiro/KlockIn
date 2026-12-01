@@ -13,7 +13,7 @@ class KlockinToursConfig(AppConfig):
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "klockin.tours"
-    # Preserve content types, permissions, tables and migration history.
+    # Preserve content types, permission codenames and migration history.
     label = "horilla_tour"
     verbose_name = _("Product Tours")
 

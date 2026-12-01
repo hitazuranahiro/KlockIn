@@ -40,6 +40,9 @@ class LocalBackup(models.Model):
             super(LocalBackup, self).save(*args, **kwargs)
             return self
 
+    class Meta:
+        db_table = "klockin_backup_localbackup"
+
 
 class GoogleDriveBackup(models.Model):
     oauth_credentials_file = models.FileField(
@@ -99,3 +102,6 @@ class GoogleDriveBackup(models.Model):
             # If no existing instance, proceed with regular save
             super(GoogleDriveBackup, self).save(*args, **kwargs)
             return self
+
+    class Meta:
+        db_table = "klockin_backup_googledrivebackup"

@@ -528,6 +528,7 @@ class HorillaColorTheme(HorillaModel):
         """
         Meta option for HorillaColorTheme model
         """
+        db_table = "klockin_theme_klockincolortheme"
 
         ordering = ["name"]
         verbose_name = _("Color Theme")
@@ -605,6 +606,7 @@ class CompanyTheme(HorillaModel):
         """
         Meta option for CompanyTheme model
         """
+        db_table = "klockin_theme_companytheme"
 
         verbose_name = _("Company Theme")
         verbose_name_plural = _("Company Themes")

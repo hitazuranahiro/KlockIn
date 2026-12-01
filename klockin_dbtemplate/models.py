@@ -171,6 +171,7 @@ class Template(models.Model):
 
     class Meta:
         """DB table name, labels, and default ordering for :class:`Template`."""
+        db_table = "klockin_dbtemplate_template"
 
         verbose_name = _("Template")
         verbose_name_plural = _("Templates")
@@ -326,6 +327,7 @@ class TemplateVersion(models.Model):
 
     class Meta:
         """DB metadata and uniqueness of ``(template, version)`` for snapshots."""
+        db_table = "klockin_dbtemplate_templateversion"
 
         verbose_name = _("Template Version")
         verbose_name_plural = _("Template Versions")
@@ -333,7 +335,7 @@ class TemplateVersion(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=("template", "version"),
-                name="horilla_dbtemplate_unique_template_version",
+                name="klockin_dbtemplate_unique_template_version",
             )
         ]
 

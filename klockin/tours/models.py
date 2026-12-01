@@ -115,6 +115,7 @@ class Tour(HorillaModel):
     objects = HorillaCompanyManager("company_id")
 
     class Meta:
+        db_table = "klockin_tour_tour"
         verbose_name = _("Tour")
         verbose_name_plural = _("Tours")
         ordering = ["-priority", "title"]
@@ -198,6 +199,7 @@ class TourStep(HorillaModel):
     objects = HorillaCompanyManager("tour__company_id")
 
     class Meta:
+        db_table = "klockin_tour_tourstep"
         verbose_name = _("Tour step")
         verbose_name_plural = _("Tour steps")
         ordering = ["sequence", "id"]
@@ -241,6 +243,7 @@ class TourProgress(HorillaModel):
     objects = HorillaCompanyManager("tour__company_id")
 
     class Meta:
+        db_table = "klockin_tour_tourprogress"
         verbose_name = _("Tour progress")
         verbose_name_plural = _("Tour progress")
         unique_together = ("tour", "user")

@@ -5,6 +5,7 @@ from django.utils.translation import gettext_lazy as _
 from base.methods import eval_validate
 from base.models import HorillaMailTemplate
 from employee.models import Employee
+from klockin.model_fields import ManyToManyWithColumns
 from klockin.models import HorillaModel
 from klockin_views.cbv_methods import render_template
 
@@ -74,11 +75,12 @@ class MailAutomation(HorillaModel):
         choices=SEND_OPTIONS,
         verbose_name=_("Choose Delivery Channel"),
     )
-    template_attachments = models.ManyToManyField(
+    template_attachments = ManyToManyWithColumns(
         HorillaMailTemplate,
         related_name="template_attachment",
         blank=True,
         verbose_name=_("Template Attachments"),
+        through_columns={"horillamailtemplate": "klockinmailtemplate_id"},
     )
     condition_html = models.TextField(null=True, editable=False)
     condition_querystring = models.TextField(null=True, editable=False)
@@ -163,3 +165,6 @@ class MailAutomation(HorillaModel):
             path="klockin_automations/detail_actions.html",
             context={"instance": self},
         )
+
+    class Meta:
+        db_table = "klockin_automations_mailautomation"

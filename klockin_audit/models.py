@@ -44,6 +44,7 @@ class AuditTag(models.Model):
         """
         Meta class for aditional info
         """
+        db_table = "klockin_audit_audittag"
 
         app_label = "horilla_audit"
 
@@ -196,6 +197,7 @@ class HistoryTrackingFields(HorillaModel):
     objects = models.Manager()
 
     class Meta:
+        db_table = "klockin_audit_historytrackingfields"
         verbose_name = _("History Tracking Fields")
         verbose_name_plural = _("History Tracking Fields")
 
@@ -385,6 +387,9 @@ class AccountBlockUnblock(HorillaModel):
     is_enabled = models.BooleanField(default=False, null=True, blank=True)
     objects = models.Manager()
 
+    class Meta:
+        db_table = "klockin_audit_accountblockunblock"
+
 
 class AuditModelConfig(HorillaModel):
     """
@@ -405,6 +410,7 @@ class AuditModelConfig(HorillaModel):
     )
 
     class Meta:
+        db_table = "klockin_audit_auditmodelconfig"
         unique_together = ("app_label", "model_name")
         verbose_name = _("Audit Tracking Configuration")
         verbose_name_plural = _("Audit Tracking Configurations")
