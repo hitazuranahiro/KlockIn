@@ -572,7 +572,7 @@ def _serve_payslip_document(request, payslip_id, *, html=False, use_preferences=
     if payslip is None:
         return render(request, "405.html")
     if not can_view_payslip(request.user, payslip):
-        return redirect("payslip-batch-tabs")
+        return redirect("view-payslip")
 
     if use_preferences and not html and request.method == "GET" and request.GET.get("configure") == "1":
         from klockin.export_views import render_export_setup

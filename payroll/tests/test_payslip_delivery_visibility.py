@@ -60,6 +60,10 @@ class PayslipDeliveryVisibilityTests(TestCase):
             format="json",
         )
 
+    def test_mail_action_without_a_selection_returns_to_the_payslip_page(self):
+        response = self.client.get(reverse("send-slip"))
+        self.assertRedirects(response, reverse("view-payslip"))
+
     @patch("payroll.views.component_views.MailSendThread")
     @patch("klockin_api.api_views.payroll.views.MailSendThread")
     def test_web_and_api_reject_entire_selection_with_unreleased_payslip(

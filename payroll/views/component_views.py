@@ -1351,7 +1351,7 @@ def send_slip(request):
         level(request, message)
         if request.GET.get("view") or request.headers.get("HX-Request"):
             return HorillaRedirect(request)
-        return redirect(reverse("payslip-list"))
+        return redirect("view-payslip")
 
     payslip_ids = released_payslip_ids(request.GET.getlist("id"))
     if not payslip_ids:

@@ -75,9 +75,7 @@ class PayslipReleaseVisibilityTests(TestCase):
                     (document_url, {"configure": "1"}),
                 ):
                     response = self.client.get(url, options)
-                    self.assertRedirects(
-                        response, reverse("payslip-batch-tabs"), fetch_redirect_response=False
-                    )
+                    self.assertRedirects(response, reverse("view-payslip"))
 
     def test_approval_releases_a_document_and_reversal_hides_that_link_again(self):
         self.client.force_login(self.user)
