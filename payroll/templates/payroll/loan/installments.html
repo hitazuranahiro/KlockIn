@@ -141,6 +141,7 @@
                             {{ deduction.one_time_date }}
                         </div>
                         <input
+                            min="0"
                             name="amount"
                             class="oh-card__title oh-card__title--sm ms-3 w-100 editable-input border-0"
                             hx-post="{% url 'edit-installment-amount' %}?loan_id={{loan.id}}&ded_id={{deduction.id}}"

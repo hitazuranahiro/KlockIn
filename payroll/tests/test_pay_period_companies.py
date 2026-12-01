@@ -218,7 +218,7 @@ class AutoGenerateTests(Fixture):
         PayPeriodSettings.objects.create(
             company_id=self.company_b, cycle_start_day=1, auto_generate=False
         )
-        with patch.object(scheduler, "generate_payslips") as run:
+        with patch.object(scheduler, "_generate_missing_payslips") as run:
             scheduler.generate_pay_period_payslips(date(2026, 11, 1))
             self.assertEqual(run.call_count, 1)
             self.assertEqual(
@@ -250,7 +250,7 @@ class AutoGenerateTests(Fixture):
             company_id=self.company_b, cycle_start_day=1, auto_generate=True
         )
         with patch.object(
-            scheduler, "generate_payslips", side_effect=[RuntimeError("boom"), None]
+            scheduler, "_generate_missing_payslips", side_effect=[RuntimeError("boom"), scheduler.PayslipGenerationResult(1, 0)]
         ) as run:
             scheduler.generate_pay_period_payslips(date(2026, 11, 1))
         self.assertEqual(run.call_count, 2)
@@ -269,7 +269,7 @@ class NoDuplicateRunTests(Fixture):
 
         from payroll import scheduler
 
-        with patch.object(scheduler, "generate_payslips", return_value=2) as run:
+        with patch.object(scheduler, "_generate_missing_payslips", return_value=scheduler.PayslipGenerationResult(2, 0)) as run:
             for _ in range(3):
                 scheduler.generate_pay_period_payslips(date(2026, 11, 1))
         self.assertEqual(run.call_count, 1)
@@ -283,7 +283,7 @@ class NoDuplicateRunTests(Fixture):
         from payroll import scheduler
 
         with patch.object(
-            scheduler, "generate_payslips", side_effect=[RuntimeError("x"), 1]
+            scheduler, "_generate_missing_payslips", side_effect=[RuntimeError("x"), scheduler.PayslipGenerationResult(1, 0)]
         ) as run:
             scheduler.generate_pay_period_payslips(date(2026, 11, 1))
             self.row.refresh_from_db()
@@ -297,7 +297,7 @@ class NoDuplicateRunTests(Fixture):
 
         from payroll import scheduler
 
-        with patch.object(scheduler, "generate_payslips", return_value=3) as run:
+        with patch.object(scheduler, "_generate_missing_payslips", return_value=scheduler.PayslipGenerationResult(3, 0)) as run:
             response = self.client.post(
                 reverse("pay-period-generate", kwargs={"pk": self.row.pk}),
                 HTTP_HX_REQUEST="true",
@@ -311,9 +311,142 @@ class NoDuplicateRunTests(Fixture):
 
         from payroll import scheduler
 
-        with patch.object(scheduler, "generate_payslips") as run:
+        with patch.object(scheduler, "_generate_missing_payslips") as run:
             self.client.get(
                 reverse("pay-period-generate", kwargs={"pk": self.row.pk}),
                 HTTP_HX_REQUEST="true",
             )
         run.assert_not_called()
+
+    def test_fixed_tax_setup_retries_same_day_without_rewriting_other_slip(self):
+        from datetime import date
+
+        from payroll import scheduler
+        from payroll.models.models import Contract, Payslip
+        from payroll.tests.factories_payroll import make_active_contract, make_filing_status
+
+        broken = make_employee(company=self.company_a, email="blocked@example.test")
+        unaffected = make_employee(company=self.company_a, email="unaffected@example.test")
+        filing = make_filing_status("Broken calculation", use_py=True, python_code="")
+        Contract.objects.filter(employee_id__in=[broken, unaffected]).delete()
+        make_active_contract(broken, filing_status=filing)
+        make_active_contract(unaffected)
+        day = date(2026, 11, 1)
+        period_end = date(2026, 10, 31)
+        slips = Payslip.objects.filter(end_date=period_end, employee_id__in=[broken, unaffected])
+
+        with self.assertLogs("payroll.scheduler", "ERROR"):
+            partial = scheduler.generate_for_setting(self.row, day)
+        self.assertEqual(partial, scheduler.PayslipGenerationResult(1, 1))
+        self.row.refresh_from_db()
+        self.assertIsNone(self.row.last_generated_end)
+        self.assertEqual(self.row.incomplete_period_end, period_end)
+        self.assertEqual(self.row.incomplete_blocked_employees, 1)
+        display = str(self.row.auto_generate_display(day))
+        self.assertIn("1 employee blocked by tax configuration", display)
+        self.assertIn("31 Oct 2026", display)
+        self.assertIn("Automatic retry pending.", display)
+        self.assertIn("Review needed.", str(self.row.auto_generate_display(date(2026, 11, 2))))
+        original = slips.get(employee_id=unaffected)
+        original.status = "confirmed"
+        original.save(update_fields=["status"])
+
+        filing.use_py = False
+        filing.save(update_fields=["use_py"])
+        scheduler.generate_pay_period_payslips(day)
+        self.assertEqual(slips.count(), 2)
+        self.assertEqual(slips.get(employee_id=broken).status, "draft")
+        original.refresh_from_db()
+        self.assertEqual(original.status, "confirmed")
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.last_generated_end, period_end)
+        self.assertIsNone(self.row.incomplete_period_end)
+        self.assertEqual(self.row.incomplete_blocked_employees, 0)
+        self.assertNotIn("blocked by tax configuration", str(self.row.auto_generate_display(day)))
+        self.assertIsNone(scheduler.generate_for_setting(self.row, day))
+
+    def test_manual_run_reports_blocked_employees_separately(self):
+        from unittest.mock import patch
+
+        from django.contrib.messages import get_messages
+
+        from payroll import scheduler
+
+        with patch.object(
+            scheduler, "_generate_missing_payslips",
+            return_value=scheduler.PayslipGenerationResult(0, 2),
+        ):
+            response = self.client.post(
+                reverse("pay-period-generate", kwargs={"pk": self.row.pk}),
+                HTTP_HX_REQUEST="true",
+            )
+        self.assertEqual(response.status_code, 200)
+        message = " ".join(str(item) for item in get_messages(response.wsgi_request))
+        self.assertIn("2 employees have a tax configuration error", message)
+        self.row.refresh_from_db()
+        self.assertIsNone(self.row.last_generated_end)
+
+    def test_an_exact_payslip_created_after_the_overlap_check_is_not_rewritten(self):
+        from datetime import date
+        from unittest.mock import patch
+
+        from payroll import scheduler
+        from payroll.methods.methods import save_payslip
+        from payroll.models.models import Contract, Payslip
+        from payroll.tests.factories_payroll import make_active_contract
+
+        employee = make_employee(company=self.company_a, email="race@example.test")
+        Contract.objects.filter(employee_id=employee).delete()
+        make_active_contract(employee)
+
+        def save_after_existing(**fields):
+            create_only = fields.pop("create_only")
+            self.assertTrue(create_only)
+            save_payslip(**{**fields, "status": "confirmed", "net_pay": 17})
+            return save_payslip(create_only=True, **fields)
+
+        with patch.object(scheduler, "save_payslip", side_effect=save_after_existing):
+            result = scheduler.generate_for_setting(self.row, date(2026, 11, 1))
+        self.assertEqual(result, scheduler.PayslipGenerationResult(0, 0))
+        slip = Payslip.objects.get(employee_id=employee, end_date=date(2026, 10, 31))
+        self.assertEqual(slip.status, "confirmed")
+        self.assertEqual(slip.net_pay, 17)
+
+    def test_company_list_displays_only_its_own_incomplete_count(self):
+        from datetime import date
+
+        from django.contrib.auth.models import Permission
+        from django.test import Client
+
+        incomplete = date(2026, 10, 31)
+        self.row.incomplete_period_end = incomplete
+        self.row.incomplete_blocked_employees = 11
+        self.row.save(update_fields=["incomplete_period_end", "incomplete_blocked_employees"])
+        PayPeriodSettings.objects.create(
+            company_id=self.company_b,
+            incomplete_period_end=incomplete,
+            incomplete_blocked_employees=7,
+        )
+        PayPeriodSettings.objects.create(
+            incomplete_period_end=incomplete, incomplete_blocked_employees=42
+        )
+        authorized = make_user("payroll-viewer")
+        make_employee(company=self.company_b, email="viewer@example.test", user=authorized)
+        authorized.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="payroll", codename="view_payslipautogenerate"
+            )
+        )
+        client = Client()
+        client.force_login(authorized)
+        session = client.session
+        session["selected_company"] = str(self.company_b.pk)
+        session.save()
+        url = reverse("pay-period-list")
+        response = client.get(url, HTTP_HX_REQUEST="true")
+
+        self.assertContains(response, "7 employees blocked by tax configuration")
+        self.assertNotContains(response, "11 employees blocked by tax configuration")
+        self.assertNotContains(response, "42 employees blocked by tax configuration")
+        whole_workspace = self.client.get(url, HTTP_HX_REQUEST="true")
+        self.assertContains(whole_workspace, "42 employees blocked by tax configuration")

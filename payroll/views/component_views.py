@@ -10,6 +10,7 @@ import json
 import math
 import operator
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import groupby
 from urllib.parse import parse_qs
 
@@ -18,7 +19,6 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib import messages
 from django.db import transaction
-from django.db.models import Sum
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -1610,80 +1610,112 @@ def delete_loan(request):
     return redirect(reverse("view-loan"))
 
 
+def _installment_cents(amount):
+    return int(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) * 100)
+
+
 @login_required
 @permission_required("payroll.view_loanaccount")
+@transaction.atomic
 def edit_installment_amount(request):
     loan_id = request.GET.get("loan_id")
     ded_id = request.GET.get("ded_id")
-    amount_raw = request.POST.get("amount")
-    if not loan_id or not ded_id or not amount_raw:
+    if not loan_id or not ded_id:
         return HorillaRedirect(request, message=_("Missing required parameters."))
-    try:
-        value = float(amount_raw) if amount_raw else 0.0
-        if not math.isfinite(value):
-            value = 0.0
-    except (TypeError, ValueError):
-        value = 0.0
 
-    loans = LoanAccount.objects.filter(id=loan_id)
-    loan = loans.first()
+    scoped_loan = LoanAccount.objects.filter(pk=loan_id).values("pk")
+    loan = (
+        LoanAccount.objects.entire()
+        .select_for_update()
+        .filter(pk__in=scoped_loan)
+        .first()
+    )
     if not loan:
         return HorillaRedirect(request, message=_("Loan not found."))
-    deductions = loan.deduction_ids.all().order_by("one_time_date")
-    deduction = deductions.filter(id=ded_id).first()
-    if not deduction:
+    deductions = list(
+        Deduction.objects.entire()
+        .select_for_update()
+        .filter(pk__in=loan.deduction_ids.values("pk"))
+        .order_by("one_time_date", "pk")
+    )
+    deduction = next((item for item in deductions if str(item.pk) == ded_id), None)
+    if deduction is None:
         return HorillaRedirect(request, message=_("Deduction not found."))
-    deductions_before = deductions.filter(one_time_date__lt=deduction.one_time_date)
-    deductions_after = deductions.filter(one_time_date__gt=deduction.one_time_date)
-    total_sum = deductions_before.aggregate(Sum("amount"))["amount__sum"] or 0
 
-    balance_instalment = len(deductions_after) if len(deductions_after) != 0 else 1
-
-    new_installment = (loan.loan_amount - total_sum - value) / balance_instalment
-    new_installment = round(new_installment, 2)
-    if total_sum + value > loan.loan_amount:
-        value = loan.loan_amount - total_sum
-        new_installment = 0
-
-    if not deduction.installment_payslip:
-        deduction.amount = value
-        deduction.save()
-
-        for item in deductions.filter(one_time_date__gt=deduction.one_time_date):
-            if new_installment > 0:
-                item.amount = new_installment
-                item.save()
-            else:
-                item.delete()
-                loan.deduction_ids.remove(item)
-
-        # If there are no deductions after the current one and a new installment amount is calculated,
-        if len(deductions_after) == 0 and new_installment != 0:
-            if loan.installment_start_date:
-                date = get_nth_month_same_date(
-                    loan.installment_start_date, len(deductions)
-                )
-            else:
-                date = get_next_month_same_date(deduction.one_time_date)
-            installment = create_deductions(loan, new_installment, date)
-            loan.deduction_ids.add(installment)
-
-        loans.update(installments=len(loan.deduction_ids.all()))
-        messages.success(request, _("Installment amount updated successfully"))
+    try:
+        amount = Decimal(request.POST.get("amount") or "")
+        value = _installment_cents(amount)
+        if amount < 0 or amount * 100 != value:
+            raise InvalidOperation
+    except (InvalidOperation, OverflowError, ValueError):
+        messages.error(
+            request,
+            _("Enter a non-negative installment amount with at most two decimal places."),
+        )
     else:
-        messages.error(request, _("Cannot change paid installments "))
+        _redistribute_installments(request, loan, deductions, deduction, value)
 
     response = render(
         request,
         "cbv/loan/loan_installment_table.html",
         {
-            "installments": loan.deduction_ids.all().order_by("one_time_date"),
+            "installments": loan.deduction_ids.all().order_by("one_time_date", "pk"),
             "loan": loan,
         },
     )
     # The message goes to the page's own toast; only the rows are swapped.
     response["HX-Trigger"] = "showMessages"
     return response
+
+
+def _redistribute_installments(request, loan, deductions, deduction, value):
+    recorded = set(
+        Payslip.installment_ids.through.objects.filter(
+            deduction_id__in=[item.pk for item in deductions]
+        ).values_list("deduction_id", flat=True)
+    )
+    if deduction.pk in recorded:
+        messages.error(request, _("Cannot change paid installments."))
+        return
+
+    selected_index = deductions.index(deduction)
+    later = [
+        item for item in deductions[selected_index + 1 :] if item.pk not in recorded
+    ]
+    fixed_total = sum(
+        _installment_cents(item.amount)
+        for index, item in enumerate(deductions)
+        if index < selected_index or item.pk in recorded
+    )
+    available = _installment_cents(loan.loan_amount) - fixed_total
+    if available < 0:
+        messages.error(
+            request, _("Recorded installments already exceed the loan amount.")
+        )
+        return
+
+    value = min(value, available)
+    deduction.amount = value / 100
+    deduction.save(update_fields=["amount"])
+    remaining = available - value
+    if later:
+        base, extra = divmod(remaining, len(later))
+        for index, item in enumerate(later):
+            share = base + int(index < extra)
+            if share:
+                item.amount = share / 100
+                item.save(update_fields=["amount"])
+            else:
+                item.delete()
+    elif remaining:
+        latest = deductions[-1].one_time_date
+        date = get_nth_month_same_date(loan.installment_start_date, len(deductions))
+        if date <= latest:
+            date = get_next_month_same_date(latest)
+        loan.deduction_ids.add(create_deductions(loan, remaining / 100, date))
+
+    LoanAccount.objects.filter(pk=loan.pk).update(installments=loan.deduction_ids.count())
+    messages.success(request, _("Installment amount updated successfully"))
 
 
 @login_required

@@ -30,9 +30,11 @@ Payslip table.
 from django.conf import settings
 from django.db import models
 from django.utils.translation import gettext_lazy as _
+from django.utils.translation import ngettext
 
 from base.klockin_company_manager import HorillaCompanyManager
 from base.models import Company
+from klockin.klockin_middlewares import _thread_locals, get_selected_company
 from klockin.models import HorillaModel
 
 
@@ -138,11 +140,10 @@ class PayPeriodSettings(HorillaModel):
         null=True,
         blank=True,
         editable=False,
-        help_text=_(
-            "End date of the latest period payslips were generated for. Claimed before "
-            "generating, so two runs never generate the same period."
-        ),
+        help_text=_("End date of the latest completed automatic or manual generation."),
     )
+    incomplete_period_end = models.DateField(null=True, blank=True, editable=False)
+    incomplete_blocked_employees = models.PositiveIntegerField(default=0, editable=False)
 
     company_id = models.OneToOneField(
         Company,
@@ -178,7 +179,10 @@ class PayPeriodSettings(HorillaModel):
         last_start, last_end = self.last_completed_period(today)
         if (
             today == last_end + timedelta(days=1)
-            and (self.last_generated_end or date.min) < last_end
+            and (
+                (self.last_generated_end or date.min) < last_end
+                or self.incomplete_period_end == last_end
+            )
         ):
             return last_start, last_end, today
         start, end = self.period_for(today)
@@ -196,20 +200,51 @@ class PayPeriodSettings(HorillaModel):
             "period": self._span(start, end)
         }
 
-    def auto_generate_display(self):
+    def covers_generation_scope(self):
+        if self.company_id_id is not None:
+            return True
+        request = getattr(_thread_locals, "request", None)
+        return request is None or (
+            request.user.is_superuser and get_selected_company() in (None, "all")
+        )
+
+    def auto_generate_display(self, today=None):
+        from datetime import date, timedelta
+
         from django.utils.html import format_html
 
-        if not self.auto_generate:
-            return _("Off")
-        start, end, run = self.next_auto_run()
-        text = _("Generates payslips for %(period)s on %(run)s.") % {
-            "period": self._span(start, end),
-            "run": f"{run.day} {run:%b %Y}",
-        }
+        today = today or date.today()
+        display = _("Off")
+        if self.auto_generate:
+            start, end, run = self.next_auto_run(today)
+            text = _("Generates payslips for %(period)s on %(run)s.") % {
+                "period": self._span(start, end),
+                "run": f"{run.day} {run:%b %Y}",
+            }
+            display = format_html(
+                '<span class="pp-tip">{}<span class="pp-tip__body">{}</span></span>',
+                _("On"),
+                text,
+            )
+        if not self.incomplete_blocked_employees or not self.covers_generation_scope():
+            return display
+
+        period_end = self.incomplete_period_end
+        if period_end is None:
+            return display
+        blocked = self.incomplete_blocked_employees
+        summary = ngettext(
+            "%(n)s employee blocked by tax configuration for the period ending %(end)s.",
+            "%(n)s employees blocked by tax configuration for the period ending %(end)s.",
+            blocked,
+        ) % {"n": blocked, "end": f"{period_end.day} {period_end:%b %Y}"}
+        retrying = self.auto_generate and today == period_end + timedelta(days=1)
+        status = _("Automatic retry pending.") if retrying else _("Review needed.")
         return format_html(
-            '<span class="pp-tip">{}<span class="pp-tip__body">{}</span></span>',
-            _("On"),
-            text,
+            '{}<span class="block text-xs text-amber-700">{} {}</span>',
+            display,
+            summary,
+            status,
         )
 
     def get_generate_url(self):

@@ -1106,16 +1106,19 @@ def payslip_fields(payslip_data, employee, **extra):
 
 
 @transaction.atomic
-def save_payslip(**kwargs):
+def save_payslip(*, create_only=False, **kwargs):
     """
     This method is used to save the generated payslip
     """
-    filtered_instance = Payslip.objects.filter(
-        employee_id=kwargs["employee"],
-        start_date=kwargs["start_date"],
-        end_date=kwargs["end_date"],
-    ).first()
-    instance = filtered_instance if filtered_instance is not None else Payslip()
+    instance = Payslip()
+    if not create_only:
+        existing = Payslip.objects.filter(
+            employee_id=kwargs["employee"],
+            start_date=kwargs["start_date"],
+            end_date=kwargs["end_date"],
+        ).first()
+        if existing is not None:
+            instance = existing
     instance.employee_id = kwargs["employee"]
     # Only when one was given. Assigning kwargs.get() unconditionally meant
     # that regenerating an existing payslip through any path that does not
@@ -1140,6 +1143,6 @@ def save_payslip(**kwargs):
     )
     instance.net_pay = max(0.0, round(kwargs["net_pay"], 2))
     instance.pay_head_data = kwargs["pay_data"]
-    instance.save()
+    instance.save(force_insert=create_only)
     instance.installment_ids.set(kwargs["installments"])
     return instance

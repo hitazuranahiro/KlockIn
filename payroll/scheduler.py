@@ -5,9 +5,12 @@ This module is used to register scheduled tasks
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from dateutil.relativedelta import relativedelta
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 
 from klockin.scheduling import register_job
 from payroll.methods.methods import payslip_fields, save_payslip
@@ -58,12 +61,21 @@ def generate_payslip(date, companies, all):
     generate_payslips(employees, period_start, period_end)
 
 
+@dataclass(frozen=True)
+class PayslipGenerationResult:
+    created: int
+    blocked_employees: int
+
+
 def generate_payslips(employees, period_start, period_end):
-    """
-    Create draft payslips for ``employees`` who have an active contract, for one period.
-    Returns how many were created.
-    """
+    """Generate missing draft payslips and return the number created."""
+    return _generate_missing_payslips(employees, period_start, period_end).created
+
+
+def _generate_missing_payslips(employees, period_start, period_end):
+    """Create missing draft payslips and report employees blocked by tax errors."""
     created = 0
+    blocked_employees = set()
     # Anyone with a contract that could have days in the period, ended ones included: an ended
     # contract still has its last days to be paid.
     candidates = employees.filter(
@@ -84,17 +96,24 @@ def generate_payslips(employees, period_start, period_end):
                 with use_contract(contract):
                     payslip_data = payroll_calculation(employee, start_date, end_date)
             except TaxComputationError as exc:
-                # Unattended job: skip the employee whose filing status is broken
-                # rather than saving them a 0-tax payslip or aborting the run for
-                # everyone else. The next scheduled run picks them up once fixed.
-                logger.error("Scheduled payslip skipped: %s", exc)
+                blocked_employees.add(employee.pk)
+                logger.error("Automatic payslip skipped: %s", exc)
                 continue
-            payslip_data["payslip"] = None
-            payslip_data["instance"] = save_payslip(
-                **payslip_fields(payslip_data, employee, status="draft")
-            )
+            fields = payslip_fields(payslip_data, employee, status="draft")
+            try:
+                save_payslip(create_only=True, **fields)
+            except (IntegrityError, ValidationError):
+                # A concurrent manual or batch run can create this period after
+                # the overlap check. It keeps its saved payslip and status.
+                if not Payslip.objects.filter(
+                    employee_id=employee,
+                    start_date=fields["start_date"],
+                    end_date=fields["end_date"],
+                ).exists():
+                    raise
+                continue
             created += 1
-    return created
+    return PayslipGenerationResult(created, len(blocked_employees))
 
 
 def is_last_day_of_month(date):
@@ -129,29 +148,44 @@ def employees_for(setting):
     ) | Employee.objects.exclude(employee_work_info__company_id__in=list(own_companies))
 
 
+@transaction.atomic
 def generate_for_setting(setting, today, force=False):
-    """
-    Generate the last completed period's payslips for one setting; returns how many were made,
-    or None when this period was already claimed.
-
-    The period is claimed in one UPDATE before any work, so two runs (two processes, or a
-    retry) can never both generate it; a failure releases the claim. ``force`` is the manual
-    run: it does not need the claim, and payslips that exist are never made twice.
-    """
+    """Run a pay period once it can be completed, or run it manually with force."""
     from .models.models import PayPeriodSettings
 
-    start, end = setting.last_completed_period(today)
-    rows = PayPeriodSettings.objects.entire().filter(pk=setting.pk)
-    previous = rows.values_list("last_generated_end", flat=True).first()
-    if force:
-        rows.update(last_generated_end=end)
-    elif not rows.exclude(last_generated_end__gte=end).update(last_generated_end=end):
+    current = (
+        PayPeriodSettings.objects.entire()
+        .select_for_update()
+        .filter(pk=setting.pk)
+        .first()
+    )
+    if current is None:
+        return PayslipGenerationResult(0, 0)
+    start, end = current.last_completed_period(today)
+    already_generated = current.last_generated_end and current.last_generated_end >= end
+    if not force and (
+        not current.auto_generate
+        or today != end + timedelta(days=1)
+        or (already_generated and current.incomplete_period_end != end)
+    ):
         return None
-    try:
-        return generate_payslips(employees_for(setting), start, end)
-    except Exception:
-        rows.update(last_generated_end=previous)
-        raise
+
+    result = _generate_missing_payslips(employees_for(current), start, end)
+    if current.covers_generation_scope():
+        updates = {}
+        if result.blocked_employees:
+            if current.incomplete_period_end is None or current.incomplete_period_end <= end:
+                updates["incomplete_period_end"] = end
+                updates["incomplete_blocked_employees"] = result.blocked_employees
+        else:
+            if not already_generated:
+                updates["last_generated_end"] = end
+            if current.incomplete_period_end == end:
+                updates["incomplete_period_end"] = None
+                updates["incomplete_blocked_employees"] = 0
+        if updates:
+            PayPeriodSettings.objects.entire().filter(pk=current.pk).update(**updates)
+    return result
 
 
 def generate_pay_period_payslips(today=None):
@@ -168,10 +202,18 @@ def generate_pay_period_payslips(today=None):
         if today != end + timedelta(days=1):
             continue
         try:
-            generate_for_setting(setting, today)
+            result = generate_for_setting(setting, today)
+            if result and result.blocked_employees:
+                logger.warning(
+                    "Scheduled payroll for %s through %s created %s payslips with %s employees blocked by tax configuration",
+                    setting.get_company(),
+                    end,
+                    result.created,
+                    result.blocked_employees,
+                )
         except Exception:
-            # One company's failure must not stop the others; the next run (every 3 hours,
-            # still on that day) tries it again.
+            # Keep processing other companies. The next run on this day can
+            # retry this period.
             logger.exception("Payslip generation failed for %s", setting.get_company())
 
 

@@ -30,6 +30,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from django.utils.translation import ngettext
 from django.views.decorators.http import require_POST
 
 from base.methods import paginator_qry
@@ -657,18 +658,34 @@ def pay_period_generate(request, pk):
         return HorillaRedirect(request, reverse("payroll-settings"))
     from payroll.scheduler import generate_for_setting
 
-    row = PayPeriodSettings.objects.entire().filter(pk=pk).first()
+    row = PayPeriodSettings.objects.filter(pk=pk).first()
     if row is None:
         messages.error(request, _("Pay period not found."))
         return HorillaRedirect(request)
     start, end = row.manual_period()
-    created = generate_for_setting(row, date.today(), force=True)
+    result = generate_for_setting(row, date.today(), force=True)
     period = f"{start.day} {start:%b %Y} \u2013 {end.day} {end:%b %Y}"
-    if created:
+    if result.blocked_employees:
+        messages.warning(
+            request,
+            ngettext(
+                "%(created)s payslips generated for %(period)s. %(blocked)s employee "
+                "has a tax configuration error. Fix the configuration and run again.",
+                "%(created)s payslips generated for %(period)s. %(blocked)s employees "
+                "have a tax configuration error. Fix the configuration and run again.",
+                result.blocked_employees,
+            )
+            % {
+                "created": result.created,
+                "blocked": result.blocked_employees,
+                "period": period,
+            },
+        )
+    elif result.created:
         messages.success(
             request,
             _("%(n)s payslips generated for %(period)s.")
-            % {"n": created, "period": period},
+            % {"n": result.created, "period": period},
         )
     else:
         messages.info(
