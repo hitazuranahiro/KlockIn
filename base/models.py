@@ -2112,6 +2112,8 @@ class HorillaMailTemplate(HorillaModel):
 
     class Meta:
         db_table = "base_klockinmailtemplate"
+        verbose_name = _("mail template")
+        verbose_name_plural = _("mail templates")
 
 
 class DynamicEmailConfiguration(HorillaModel):

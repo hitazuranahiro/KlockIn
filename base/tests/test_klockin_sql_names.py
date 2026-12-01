@@ -33,6 +33,23 @@ class KlockinSQLNameTests(TestCase):
         attachments = MailAutomation._meta.get_field("template_attachments")
         self.assertEqual(attachments.m2m_reverse_name(), "klockinmailtemplate_id")
 
+    def test_mail_template_permissions_use_clean_display_names(self):
+        rows = Permission.objects.filter(
+            content_type__app_label="base",
+            content_type__model="horillamailtemplate",
+            codename__in=[
+                f"{action}_horillamailtemplate"
+                for action in ("add", "change", "delete", "view")
+            ],
+        )
+        self.assertEqual(
+            dict(rows.values_list("codename", "name")),
+            {
+                f"{action}_horillamailtemplate": f"Can {action} mail template"
+                for action in ("add", "change", "delete", "view")
+            },
+        )
+
     def test_postgres_schema_names_are_branded(self):
         if connection.vendor != "postgresql":
             self.skipTest("PostgreSQL catalog check")
