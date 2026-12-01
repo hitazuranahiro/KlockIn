@@ -1894,6 +1894,8 @@ class ReimbursementForm(ModelForm):
         """Resolves employee either from form data or request."""
         if hasattr(self.instance, "employee_id") and self.instance.employee_id:
             return self.instance.employee_id
+        if self.request and not self.request.user.has_perm("payroll.add_reimbursement"):
+            return self.request.user.employee_get
 
         employee_qs = self.fields["employee_id"].queryset
         employee_id = self.data.get("employee_id") if self.data else None
@@ -1935,13 +1937,20 @@ class ReimbursementForm(ModelForm):
             attrs={"type": "date", "class": "oh-input w-100"}
         )
 
-        self.fields["attachment"] = MultipleFileField(label="Attachments")
+        receipt_required = not bool(self.instance.attachment)
+        self.fields["attachment"] = MultipleFileField(
+            label=_("Attachments"), required=receipt_required,
+        )
         self.fields["attachment"].widget.attrs["accept"] = ".jpg, .jpeg, .png, .pdf"
+        self.fields["attachment"].widget.attrs["data-receipt-required"] = (
+            "true" if receipt_required else "false"
+        )
 
         # Also hidden when editing - which type a record is doesn't change
         # after creation, so there's nothing to pick here either.
         if self.fixed_type or self.instance.pk:
             self.fields["type"].widget = forms.HiddenInput()
+            self.fields["type"].disabled = True
 
         self.exclude_fields_by_type(exclude_fields)
 
@@ -1968,9 +1977,9 @@ class ReimbursementForm(ModelForm):
     def exclude_fields_by_type(self, exclude_fields):
         """Determine which fields to exclude based on type."""
         type = (
-            self.data.get("type")
-            if self.data
-            else (self.fixed_type or (self.instance.type if self.instance else None))
+            self.fixed_type
+            or (self.instance.type if self.instance.pk else None)
+            or (self.data.get("type") if self.data else None)
         )
         is_edit = self.instance and self.instance.pk
 
@@ -2004,17 +2013,15 @@ class ReimbursementForm(ModelForm):
         cleaned_data = super().clean()
 
         type_ = cleaned_data.get("type")
-        employee = cleaned_data.get("employee_id")
+        employee = (
+            cleaned_data.get("employee_id") if "employee_id" in self.fields else self.employee
+        )
 
         if not type_ or not employee:
             return cleaned_data
 
         if type_ == "bonus_encashment":
-            bonus_to_encash = (
-                self.instance.bonus_to_encash
-                if self.instance.pk
-                else cleaned_data.get("bonus_to_encash")
-            )
+            bonus_to_encash = cleaned_data.get("bonus_to_encash")
             available_points = BonusPoint.objects.filter(employee_id=employee).first()
 
             if bonus_to_encash is not None:
@@ -2028,21 +2035,9 @@ class ReimbursementForm(ModelForm):
                     )
 
         elif type_ == "leave_encashment":
-            leave_type = (
-                self.instance.leave_type_id
-                if self.instance.pk
-                else cleaned_data.get("leave_type_id")
-            )
-            cfd_to_encash = (
-                self.instance.cfd_to_encash
-                if self.instance.pk
-                else cleaned_data.get("cfd_to_encash", 0)
-            )
-            ad_to_encash = (
-                self.instance.ad_to_encash
-                if self.instance.pk
-                else cleaned_data.get("ad_to_encash", 0)
-            )
+            leave_type = cleaned_data.get("leave_type_id")
+            cfd_to_encash = cleaned_data.get("cfd_to_encash") or 0
+            ad_to_encash = cleaned_data.get("ad_to_encash") or 0
 
             if not leave_type:
                 self.add_error("leave_type_id", "This field is required")
@@ -2075,6 +2070,11 @@ class ReimbursementForm(ModelForm):
                             self.add_error(
                                 "ad_to_encash", _("Not enough available days to redeem")
                             )
+
+        elif type_ == "reimbursement" and "attachment" not in self.errors:
+            receipt = cleaned_data.get("attachment")
+            if receipt is False or not (receipt or self.instance.attachment):
+                self.add_error("attachment", _("A receipt is required for reimbursements."))
 
         return cleaned_data
 

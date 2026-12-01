@@ -1,5 +1,6 @@
 {% load i18n %}
 {% if request.user.employee_get %}
+    <p class="kp-preflight" data-punch-preflight role="status" hidden></p>
     <details class="kp-break" data-break-panel data-url="{% url 'klockin-break' %}" hidden>
         <summary>{% trans "Break" %} <span data-break-badge hidden></span></summary>
         <div class="kp-break-body">
@@ -20,7 +21,9 @@
         </div>
     </details>
     <dialog class="kp-dialog" id="web-punch-preview" aria-labelledby="web-punch-title"
-            data-punch-url="{% url 'klockin-web-punch' %}" data-location-url="{% url 'klockin-web-punch-location' %}">
+            data-punch-url="{% url 'klockin-web-punch' %}"
+            data-status-url="{% url 'klockin-web-punch-status' %}"
+            data-location-url="{% url 'klockin-web-punch-location' %}">
         {% csrf_token %}
         <header class="kp-dialog-header">
             <h2 id="web-punch-title"></h2>

@@ -413,6 +413,10 @@ class AttendanceRequestView(APIView):
         ):
             return Response({"error": _("You don't have permission")}, status=403)
         form = AttendanceRequestForm(data=request.data, instance=attendance)
+        if attendance.shift_id_id is None and not request.data.get("shift_id"):
+            # Older attendance records can legitimately lack a saved shift.
+            # A correction keeps that missing assignment instead of inventing one.
+            form.fields["shift_id"].required = False
         if form.is_valid():
             attendance = Attendance.objects.get(id=form.instance.pk)
             instance = form.save()

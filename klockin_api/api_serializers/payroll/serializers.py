@@ -207,8 +207,8 @@ class ReimbursementSerializer(serializers.ModelSerializer):
     other_attachements = serializers.SerializerMethodField()
     leave_type_name = serializers.CharField(source="leave_type_id.name", read_only=True)
     employee_profile_url = serializers.SerializerMethodField(read_only=True)
-    badge_id = serializers.CharField(source="employee_id.badge_id")
-    employee_full_name = serializers.CharField(source="employee_id.get_full_name")
+    badge_id = serializers.CharField(source="employee_id.badge_id", read_only=True)
+    employee_full_name = serializers.CharField(source="employee_id.get_full_name", read_only=True)
 
     def get_employee_profile_url(self, obj):
         try:
@@ -220,7 +220,7 @@ class ReimbursementSerializer(serializers.ModelSerializer):
     class Meta:
         model = Reimbursement
         fields = "__all__"
-        read_only_fields = ("status",)
+        read_only_fields = ("status", "is_active")
 
     def get_other_attachements(self, obj):
         attachments = []
@@ -303,6 +303,13 @@ class ReimbursementSerializer(serializers.ModelSerializer):
             if (leave_type_id is None) or (leave_type_id not in encashable_leaves):
                 raise serializers.ValidationError(
                     {"leave_type_id": _("This leave type is not encashable")}
+                )
+
+        if type == "reimbursement":
+            attachment = data.get("attachment", getattr(self.instance, "attachment", None))
+            if not attachment:
+                raise serializers.ValidationError(
+                    {"attachment": _("Attach a receipt to submit this reimbursement.")}
                 )
 
         return data

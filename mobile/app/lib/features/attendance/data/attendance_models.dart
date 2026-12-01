@@ -197,8 +197,7 @@ class AttendanceOverview {
 
   final HourAccount hourAccount;
 
-  /// The most recent days, newest first -- across months, because the
-  /// server's list ignores date filters. [daysInMonth] narrows it.
+  /// The employee's daily records, newest first. [daysInMonth] narrows it.
   final Paged<AttendanceDay> days;
   final DateTime? _month;
 

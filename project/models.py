@@ -6,6 +6,7 @@ This module is used to register models for project app
 """
 
 import datetime
+import re
 from datetime import date
 
 from django.apps import apps
@@ -17,7 +18,6 @@ from django.utils.formats import localize
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 
-from attendance.methods.utils import validate_time_format
 from base.klockin_company_manager import HorillaCompanyManager
 from base.models import Company
 from employee.methods.duration_methods import format_time, strtime_seconds
@@ -31,22 +31,9 @@ from klockin_views.cbv_methods import render_template
 
 
 def validate_time_format(value):
-    """
-    this method is used to validate the format of duration like fields.
-    """
-    if len(value) > 5:
-        raise ValidationError(_("Invalid format, it should be HH:MM format"))
-    try:
-        hour, minute = value.split(":")
-
-        if len(hour) < 2 or len(minute) < 2:
-            raise ValidationError(_("Invalid format, it should be HH:MM format"))
-
-        minute = int(minute)
-        if len(hour) > 2 or minute not in range(60):
-            raise ValidationError(_("Invalid time"))
-    except ValueError as error:
-        raise ValidationError(_("Invalid format")) from error
+    """Accept durations from 00:00 through 99:59."""
+    if not re.fullmatch(r"[0-9]{2}:[0-5][0-9]", value):
+        raise ValidationError(_("Enter hours and minutes in HH:MM format."))
 
 
 class Project(HorillaModel):
@@ -703,6 +690,11 @@ class TimeSheet(HorillaModel):
     objects = HorillaCompanyManager("project_id__company_id")
 
     def clean(self):
+        if self.time_spent:
+            try:
+                validate_time_format(self.time_spent)
+            except ValidationError as error:
+                raise ValidationError({"time_spent": error}) from error
         if self.project_id is None:
             raise ValidationError({"project_id": "Project name is Required."})
         if self.description is None or self.description == "":

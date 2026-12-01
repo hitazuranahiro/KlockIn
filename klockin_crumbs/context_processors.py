@@ -21,6 +21,15 @@ logger = logging.getLogger(__name__)
 _FILE_SEGMENT = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 
 
+def _is_dtr_setup(request):
+    if request.GET.get("configure") != "1" or not request.path_info.endswith("/dtr.pdf"):
+        return False
+    try:
+        return resolve(request.path_info).url_name == "klockin-monthly-dtr"
+    except Resolver404:
+        return False
+
+
 def is_asset_request(request):
     """
     True for static/media or file URLs — these are not navigable pages.
@@ -34,7 +43,7 @@ def is_asset_request(request):
         if prefix and path_info.startswith(prefix):
             return True
     last_segment = path_info.rstrip("/").rsplit("/", 1)[-1]
-    return bool(_FILE_SEGMENT.search(last_segment))
+    return bool(_FILE_SEGMENT.search(last_segment)) and not _is_dtr_setup(request)
 
 
 def is_valid_uuid(uuid_string):
@@ -591,6 +600,16 @@ def build_breadcrumbs(request):
         "found": True,
         "clickable": True,
     }
+
+    if _is_dtr_setup(request):
+        parent, current = (
+            (reverse("klockin-attendance"), _("Timekeeping")),
+            (request.get_full_path(), _("Daily time record")),
+        )
+        return [root] + [
+            {"url": request.build_absolute_uri(url), "name": str(name), "found": True, "clickable": True}
+            for url, name in (parent, current)
+        ]
 
     if is_asset_request(request):
         return [root]

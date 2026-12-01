@@ -20,15 +20,6 @@
 </style>
 <script>
   $(document).ready(function () {
-      $("#id_notify_before_parent_div").addClass("d-none");
-      $("#id_expiry_date").on("change", function () {
-        if ($(this).val()) {
-          $("#id_notify_before_parent_div").removeClass("d-none");
-      } else {
-          $("#id_notify_before_parent_div").addClass("d-none");
-      }
-    });
-
     var infoBox = `
           <div class="file-validation col-12">
             <ul style="list-style-type: disc;">

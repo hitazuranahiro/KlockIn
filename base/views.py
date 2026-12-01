@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timedelta
 from os import path
 from smtplib import SMTPException
-from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlsplit, urlunsplit
 
 import pandas as pd
 from dateutil import parser
@@ -29,7 +29,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.models import Group, Permission
 from django.contrib.auth.views import PasswordResetConfirmView, PasswordResetView
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.mail import EmailMessage, EmailMultiAlternatives
@@ -4799,6 +4799,21 @@ def work_type_request_update(request, work_type_request_id):
     return render(request, "work_type_request/request_form.html", {"form": form})
 
 
+def _require_pending_employee_request_delete(request, instance, permission):
+    employee = instance.employee_id
+    if (
+        not employee
+        or instance.approved
+        or instance.canceled
+        or not (
+            employee.employee_user_id_id == request.user.pk
+            or request.user.has_perm(permission)
+            or is_reportingmanger(request, instance)
+        )
+    ):
+        raise PermissionDenied
+
+
 @login_required
 @hx_request_required
 @require_http_methods(["POST"])
@@ -4812,6 +4827,9 @@ def work_type_request_delete(request, obj_id):
 
     try:
         work_type_request = WorkTypeRequest.objects.get(id=obj_id)
+        _require_pending_employee_request_delete(
+            request, work_type_request, "base.delete_worktyperequest"
+        )
         employee = work_type_request.employee_id
         messages.success(request, _("Work type request deleted."))
         work_type_request.delete()
@@ -4832,6 +4850,8 @@ def work_type_request_delete(request, obj_id):
     hx_current_url = request.META.get("HTTP_HX_CURRENT_URL", None)
     parsed_url = urlparse(hx_current_url)
     hx_current_path = parsed_url.path.lstrip("/")
+    if hx_target == "listContainer" and hx_current_path == "employee/requests/":
+        return redirect(reverse("work-list-view"))
     if hx_target and hx_target == "genericModalBody":
         instances_ids = request.GET.get("instances_ids")
         instances_list = json.loads(instances_ids)
@@ -5779,6 +5799,9 @@ def shift_request_delete(request, id):
         messages.error(request, _("Shift request not found."))
         return HorillaRedirect(request)
 
+    _require_pending_employee_request_delete(
+        request, shift_request, "base.delete_shiftrequest"
+    )
     try:
         user = shift_request.employee_id.employee_user_id
         messages.success(request, _("Shift request deleted"))
@@ -5798,6 +5821,8 @@ def shift_request_delete(request, id):
     path = request.META.get("HTTP_HX_CURRENT_URL", "")
     parsed_url = urlparse(path)
     parsed_path = parsed_url.path.lstrip("/")
+    if hx_target == "listContainer" and parsed_path == "employee/requests/":
+        return redirect(reverse("list-shift-request"))
     if hx_target and hx_target == "shift-container":
         previous_data = request.GET.urlencode()
         if parsed_path in (
@@ -5885,6 +5910,7 @@ def notifications(request):
 
 
 @login_required
+@require_http_methods(["POST"])
 def clear_notification(request):
     """
     This method is used to clear notification
@@ -5958,6 +5984,7 @@ def mark_as_read_notification(request, notification_id):
 
 
 @login_required
+@require_http_methods(["POST"])
 def mark_as_read_notification_json(request):
     try:
         notification_id = request.POST["notification_id"]
@@ -5980,6 +6007,7 @@ def mark_as_read_notification_json(request):
 
 @login_required
 @hx_request_required
+@require_http_methods(["POST"])
 def read_notifications(request):
     """
     This method is to mark as read the notification

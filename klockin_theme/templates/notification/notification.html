@@ -6,11 +6,12 @@
     <div class="flex justify-between items-center p-3 border-b border-b-dark-50">
         <h5 class="font-semibold text-sm">{% trans "Notifications" %}</h5>
         <div class="flex gap-1">
-            <span
+            <button type="button"
                 class="cursor-pointer text-xs group text-primary-600 w-7 h-7 bg-primary-100 hover:bg-primary-600 hover:text-white rounded-full transition duration-300 flex items-center justify-center"
                 hx-get="{% url 'notification-sound' %}"
                 hx-swap="none"
                 title="{% trans 'Notification Sound' %}"
+                aria-label="{% trans 'Notification Sound' %}"
                 onclick="event.stopPropagation();
                     event.preventDefault();
                     toggleNotificationIcon($(this))"
@@ -24,25 +25,27 @@
                         volume_off
                     </span>
                 {% endif %}
-            </span>
-            <span
+            </button>
+            <button type="button"
                 class="cursor-pointer text-xs group text-primary-600 w-7 h-7 bg-primary-100 hover:bg-primary-600 hover:text-white rounded-full transition duration-300 flex items-center justify-center"
                 onclick="event.stopPropagation();event.preventDefault()"
-                hx-get="{% url 'read-notifications' %}"
+                hx-post="{% url 'read-notifications' %}"
                 hx-target="#notificationContainer"
                 title="{% trans 'Mark All as Read' %}"
+                aria-label="{% trans 'Mark All as Read' %}"
             >
                 <i class="fa-solid fa-check-double"></i>
-            </span>
-            <span
+            </button>
+            <button type="button"
                 class="cursor-pointer text-xs group text-primary-600 w-7 h-7 bg-primary-100 hover:bg-primary-600 hover:text-white rounded-full transition duration-300 flex items-center justify-center"
                 onclick="event.stopPropagation();event.preventDefault()"
-                hx-get="{% url 'clear-notifications' %}"
+                hx-post="{% url 'clear-notifications' %}"
                 hx-target="#notificationContainer"
                 title="{% trans 'Clear Notifications' %}"
+                aria-label="{% trans 'Clear Notifications' %}"
             >
                 <i class="fa-solid fa-xmark"></i>
-            </span>
+            </button>
         </div>
     </div>
 
@@ -56,7 +59,7 @@
             hx-get="{% url 'all-notifications' %}"
             hx-target="#sidebarModalBody"
         >
-            {% trans "View all Notification" %}
+            {% trans "View all notifications" %}
         </button>
     </div>
 </div>

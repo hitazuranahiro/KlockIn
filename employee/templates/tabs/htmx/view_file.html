@@ -23,28 +23,16 @@
         </div>
 
         <div class="flex justify-end items-center gap-2 flex-wrap mb-4">
-            {% if not document.document_request_id %}
-            {% elif document.document %}
-                <a
-                    title="{% trans 'Upload file' %}"
-                    class="oh-btn oh-btn--warning oh-btn--disabled px-4 py-2 rounded-md text-xs flex items-center justify-center gap-2 transition duration-300"
-                >
-                    <ion-icon name="attach-outline"></ion-icon>
-                    {% trans "Upload File" %}
-                </a>
-            {% else %}
-                <a
-                    type="submit"
+            {% if document.can_submit_file %}
+                <button
+                    type="button"
                     hx-get="{% url 'file-upload' document.id %}"
-                    hx-target="#objectCreateModalTarget"
-                    data-toggle="oh-modal-toggle"
-                    data-target="#objectCreateModal"
-                    title="{% trans 'Upload file' %}"
+                    hx-target="closest #detailViewContainer"
                     class="oh-btn oh-btn--warning px-4 py-2 rounded-md text-xs flex items-center justify-center gap-2 transition duration-300"
                 >
-                    <ion-icon name="attach-outline"></ion-icon>
-                    {% trans "Upload File" %}
-                </a>
+                    <ion-icon name="attach-outline" aria-hidden="true"></ion-icon>
+                    {% if document.document %}{% trans "Replace File" %}{% else %}{% trans "Upload File" %}{% endif %}
+                </button>
             {% endif %}
             {% if document.document %}
                 {% if document.document_request_id and perms.horilla_documents.change_documentrequest %}
@@ -74,9 +62,7 @@
                         <a
                             type="submit"
                             hx-get="{% url 'document-reject' document.id %}"
-                            hx-target="#objectCreateModalTarget"
-                            data-target="#objectCreateModal"
-                            data-toggle="oh-modal-toggle"
+                            hx-target="closest #detailViewContainer"
                             title="{% trans 'Reject' %}"
                             class="oh-btn oh-btn--danger px-4 py-2 rounded-md text-xs flex items-center justify-center gap-2 transition duration-300"
                         >
@@ -144,8 +130,4 @@
             </div>
         {% endif %}
     </div>
-</div>
-
-<div class="oh-modal" id="objectCreateModal" role="dialog" aria-labelledby="objectCreateModalLabel" aria-hidden="true">
-    <div class="oh-modal__dialog" id="objectCreateModalTarget"></div>
 </div>

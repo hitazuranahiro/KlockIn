@@ -9,7 +9,7 @@
             @font-face { font-family: Inter; src: url("{% static 'payroll/fonts/inter/Inter-Bold.ttf' %}"); font-weight: bold; }
             @page {
                 size: a4 {% if export_options.template == "landscape" %}landscape{% else %}portrait{% endif %};
-                margin: {% if export_options.template == "compact" %}9mm{% elif export_options.template == "landscape" %}11mm 15mm{% else %}12mm{% endif %};
+                margin: {% if export_options.template == "compact" %}9mm{% elif export_options.template == "landscape" %}8mm 13mm{% else %}12mm{% endif %};
             }
             html { box-sizing: border-box; font-family: 'Inter', Arial, sans-serif; }
             *, *::before, *::after { box-sizing: inherit; }
@@ -57,11 +57,19 @@
             table.netpay tr.total td { font-weight: 700; font-size: 14px; border-top: 1px solid #999; padding-top: 8px; }
             .note { font-size: 11px; color: #444; margin-top: 8px; }
 
-            .doc--landscape .letterhead { margin-bottom: 13px; }
+            .doc--landscape { font-size: 11px; line-height: 1.15; }
+            .doc--landscape .letterhead { margin-bottom: 8px; }
+            .doc--landscape .letterhead h1 { font-size: 17px; }
+            .doc--landscape .info, .doc--landscape table.lines { margin-bottom: 7px; }
             .doc--landscape .info .gap { width: 12%; }
-            .doc--landscape .info td { padding-right: 18px; }
+            .doc--landscape .info td { padding: 2px 18px 2px 0; font-size: 11px; }
+            .doc--landscape h3.section { margin-bottom: 3px; font-size: 12px; }
+            .doc--landscape table.lines th, .doc--landscape table.lines td { padding: 2px 8px; font-size: 11px; }
+            .doc--landscape table.lines tr.total td { padding-top: 4px; }
             .doc--landscape table.lines th { background: #eaf0f8; }
             .doc--landscape table.lines .num { width: 25%; }
+            .doc--landscape table.netpay td { padding: 2px 0; font-size: 11px; }
+            .doc--landscape table.netpay tr.total td { padding-top: 5px; }
 
             .doc--compact .letterhead { margin-bottom: 10px; }
             .doc--compact .letterhead h1 { font-size: 17px; margin-bottom: 4px; }

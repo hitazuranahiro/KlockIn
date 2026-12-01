@@ -2552,6 +2552,9 @@ class HorillaNavView(TemplateView):
         # Filled in below once the request-bound filterset exists; which rows are applied depends on this request's GET data.
         context["custom_filter_rows"] = []
         context["create_attrs"] = self.create_attrs
+        context["create_tag"] = (
+            "a" if re.search(r"(^|\s)href\s*=", self.create_attrs or "") else "button"
+        )
         context["create_label"] = self.create_label
         context["create_icon"] = self.create_icon
         context["hide_search"] = self.hide_search

@@ -1,5 +1,6 @@
 from django import forms
 from django.template.loader import render_to_string
+from django.utils.translation import gettext_lazy as _
 
 from base.forms import ModelForm
 from base.methods import reload_queryset
@@ -76,6 +77,7 @@ class DocumentForm(ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["notify_before"].required = False
         self.fields["expiry_date"].widget.attrs.update(
             {
                 "hx-target": "#id_notify_before_parent_div",
@@ -85,26 +87,34 @@ class DocumentForm(ModelForm):
             }
         )
 
+    def clean(self):
+        cleaned_data = super().clean()
+        expiry_date = cleaned_data.get("expiry_date")
+        reminder = cleaned_data.get("notify_before")
+        if not expiry_date:
+            cleaned_data["notify_before"] = None
+        elif reminder is None and "notify_before" not in self.errors:
+            self.add_error("notify_before", _("Enter the number of days before expiry."))
+        elif reminder is not None and reminder < 0:
+            self.add_error("notify_before", _("Enter zero or more days."))
+        return cleaned_data
 
-class DocumentUpdateForm(ModelForm):
-    """form to Update a Document"""
+
+class DocumentUpdateForm(DocumentForm):
+    """Upload a new file without changing the document's ownership or request."""
 
     cols = {"document": 12}
 
-    verbose_name = "Document"
+    verbose_name = _("Upload File")
 
-    class Meta:
-        model = Document
-        fields = "__all__"
-        exclude = ["is_active"]
-        widgets = {
-            "issue_date": forms.DateInput(
-                attrs={"type": "date", "class": "oh-input  w-100"}
-            ),
-            "expiry_date": forms.DateInput(
-                attrs={"type": "date", "class": "oh-input  w-100"}
-            ),
-        }
+    class Meta(DocumentForm.Meta):
+        fields = ["document", "issue_date", "expiry_date", "notify_before"]
+
+    def clean_document(self):
+        uploaded_file = self.files.get(self.add_prefix("document"))
+        if not uploaded_file:
+            raise forms.ValidationError(_("Choose a file to upload."))
+        return uploaded_file
 
 
 class DocumentRejectCbvForm(ModelForm):

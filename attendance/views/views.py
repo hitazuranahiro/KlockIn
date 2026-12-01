@@ -117,6 +117,7 @@ from base.methods import (
     get_key_instances,
     get_pagination,
     get_session_company,
+    has_export_access,
 )
 from base.models import (
     AttendanceAllowedIP,
@@ -1166,14 +1167,17 @@ def attendance_activity_import_excel(request):
 
 
 @login_required
-@permission_required("attendance.change_attendanceactivity")
 def attendance_activity_export(request):
     if request.META.get("HTTP_HX_REQUEST") == "true":
+        if not has_export_access(request, AttendanceActivity):
+            return HorillaRedirect(request, message=_("You don't have access to export this data"))
         export_form = AttendanceActivityExportForm()
         context = {
             "export_form": export_form,
             "export": AttendanceActivityFilter(
-                queryset=AttendanceActivity.objects.all()
+                queryset=filtersubordinates(
+                    request, AttendanceActivity.objects.all(), "attendance.view_attendanceactivity"
+                )
             ),
         }
         return render(

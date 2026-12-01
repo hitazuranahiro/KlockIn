@@ -20,18 +20,28 @@
             return;
         }
         parentForm.data("shiftFillKey", requestKey);
+        const fieldValues = new Map(
+            parentForm.find(":input[name]").get().map(function (field) {
+                return [field.name, field.value];
+            })
+        );
 
         $.ajax({
             type: "get",
             url: "{% url 'get-shift-based-fields' %}",
             data: data,
             success: function (response) {
+                if (parentForm.data("shiftFillKey") !== requestKey) return;
                 Object.keys(response).forEach(function (fieldName) {
-                    parentForm.find("[name=" + fieldName + "]").val(response[fieldName]);
+                    const value = response[fieldName];
+                    const field = parentForm.find("[name=" + fieldName + "]");
+                    if (value !== "" && value != null && field.val() === fieldValues.get(fieldName)) {
+                        field.val(value);
+                    }
                 });
             },
             error: function () {
-                parentForm.removeData("shiftFillKey");
+                if (parentForm.data("shiftFillKey") === requestKey) parentForm.removeData("shiftFillKey");
             },
         });
     }

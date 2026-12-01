@@ -212,8 +212,18 @@
                 const text = pendingOn
                     ? '{% trans "Unanswered questions will be skipped and cannot be answered later." as t %}{{ t|escapejs }}'
                     : '{% trans "You have answered every question." as t %}{{ t|escapejs }}';
-                Swal.fire({
-                    title: '{% trans "Submit Feedback?" as t %}{{ t|escapejs }}',
+                const title = '{% trans "Submit Feedback?" as t %}{{ t|escapejs }}';
+                const saveAnswer = () => {
+                    form.dataset.confirmed = '1';
+                    form.submit();
+                };
+                if (!window.Swal?.fire) {
+                    const confirm = window.originalConfirm || window.confirm;
+                    if (confirm.call(window, title + '\n' + text)) saveAnswer();
+                    return;
+                }
+                window.Swal.fire({
+                    title: title,
                     icon: pendingOn ? 'warning' : 'question',
                     width: '24rem',
                     html:
@@ -235,10 +245,7 @@
                     cancelButtonColor: '#6c757d',
                     confirmButtonColor: '#008000',
                 }).then(function (result) {
-                    if (result.isConfirmed) {
-                        form.dataset.confirmed = '1';
-                        form.submit();
-                    }
+                    if (result.isConfirmed) saveAnswer();
                 });
             });
         })();

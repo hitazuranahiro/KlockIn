@@ -10,7 +10,9 @@ import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/glass_surface.dart';
 
 class PunchCameraScreen extends StatefulWidget {
-  const PunchCameraScreen({super.key});
+  const PunchCameraScreen({super.key, this.forReceipt = false});
+
+  final bool forReceipt;
 
   @override
   State<PunchCameraScreen> createState() => _PunchCameraScreenState();
@@ -57,15 +59,20 @@ class _PunchCameraScreenState extends State<PunchCameraScreen>
     try {
       final cameras = await availableCameras();
       if (!mounted || generation != _generation) return;
-      final front = cameras
-          .where((camera) => camera.lensDirection == CameraLensDirection.front)
+      final direction = widget.forReceipt
+          ? CameraLensDirection.back
+          : CameraLensDirection.front;
+      final preferred = cameras
+          .where((camera) => camera.lensDirection == direction)
           .firstOrNull;
-      if (front == null) {
+      final lens =
+          preferred ?? (widget.forReceipt ? cameras.firstOrNull : null);
+      if (lens == null) {
         setState(() => _error = AppL10n.of(context).punchCameraUnavailable);
         return;
       }
       camera = CameraController(
-        front,
+        lens,
         ResolutionPreset.medium,
         enableAudio: false,
       );
@@ -150,10 +157,16 @@ class _PunchCameraScreenState extends State<PunchCameraScreen>
     final photo = _photo;
     final failure = _error;
 
-    final title = photo == null
+    final title = widget.forReceipt
+        ? photo == null
+              ? 'Capture the receipt'
+              : 'Review the receipt'
+        : photo == null
         ? l10n.punchCameraFrameTitle
         : l10n.punchCameraReviewTitle;
-    final help = photo == null
+    final help = widget.forReceipt
+        ? 'Make sure the date, items and total are readable.'
+        : photo == null
         ? l10n.punchCameraFrameHelp
         : l10n.punchCameraReviewHelp;
     final actions = <Widget>[
@@ -175,7 +188,11 @@ class _PunchCameraScreenState extends State<PunchCameraScreen>
         ),
       ] else if (camera != null)
         AppButton(
-          label: _capturing ? l10n.punchCameraCapturing : l10n.punchCameraTake,
+          label: _capturing
+              ? l10n.punchCameraCapturing
+              : widget.forReceipt
+              ? 'Take receipt photo'
+              : l10n.punchCameraTake,
           icon: Icons.camera_alt_outlined,
           onPressed: _capturing ? null : _capture,
         )
@@ -189,7 +206,9 @@ class _PunchCameraScreenState extends State<PunchCameraScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(l10n.punchSelfieTitle),
+        title: Text(
+          widget.forReceipt ? 'Receipt photo' : l10n.punchSelfieTitle,
+        ),
         backgroundColor: AppColors.bg,
         surfaceTintColor: Colors.transparent,
       ),
@@ -249,13 +268,17 @@ class _PunchCameraScreenState extends State<PunchCameraScreen>
                                   width: double.infinity,
                                   height: double.infinity,
                                   fit: BoxFit.contain,
-                                  semanticLabel: l10n.punchCameraReviewTitle,
+                                  semanticLabel: title,
                                 ),
                                 _ when camera != null => CameraPreview(
                                   camera,
-                                  child: const IgnorePointer(
-                                    child: CustomPaint(painter: _FrameGuides()),
-                                  ),
+                                  child: widget.forReceipt
+                                      ? null
+                                      : const IgnorePointer(
+                                          child: CustomPaint(
+                                            painter: _FrameGuides(),
+                                          ),
+                                        ),
                                 ),
                                 _ when failure != null => const Icon(
                                   Icons.no_photography_outlined,
@@ -263,7 +286,9 @@ class _PunchCameraScreenState extends State<PunchCameraScreen>
                                   color: AppColors.surface,
                                 ),
                                 _ => CircularProgressIndicator(
-                                  semanticsLabel: l10n.punchCameraStarting,
+                                  semanticsLabel: widget.forReceipt
+                                      ? 'Opening receipt camera'
+                                      : l10n.punchCameraStarting,
                                   color: AppColors.surface,
                                 ),
                               },

@@ -206,6 +206,13 @@ class Document(HorillaModel):
             return _("No Document")
         return self.get_status_display()
 
+    @property
+    def can_submit_file(self):
+        return bool(
+            self.document_request_id_id
+            and (not self.document or self.status == "rejected")
+        )
+
     def view_file_url(self):
         """
         URL used by the list view's row click to open the file preview modal.

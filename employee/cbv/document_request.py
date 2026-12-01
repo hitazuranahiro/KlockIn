@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 
 from django import forms
 from django.contrib import messages
+from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.urls import reverse, reverse_lazy
@@ -230,7 +231,8 @@ class DocumentRejectCbvForm(HorillaFormView):
 
 
 @method_decorator(login_required, name="dispatch")
-class DocumentUploadForm(HorillaFormView):
+@method_decorator(transaction.atomic, name="post")
+class DocumentUploadForm(EmployeeScopeMixin, HorillaFormView):
     """
     form view for upload documents on document request and employee individual view
     """
@@ -238,61 +240,44 @@ class DocumentUploadForm(HorillaFormView):
     model = Document
     form_class = DocumentUpdateForm
     template_name = "cbv/documents/inherit_form.html"
+    scope_perm = "horilla_documents.change_document"
+    scope_fields = ()
+    scope_include_self = True
 
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        self.form.fields["title"].widget = forms.HiddenInput()
-        self.form.fields["employee_id"].widget = forms.HiddenInput()
-        self.form.fields["document_request_id"].widget = forms.HiddenInput()
-        self.form.fields["status"].widget = forms.HiddenInput()
-        self.form.fields["reject_reason"].widget = forms.HiddenInput()
-        self.form.fields["is_digital_asset"].widget = forms.HiddenInput()
-
-        if self.form.instance.pk:
-            self.form_class.verbose_name = _("Upload File")
-        return context
+    def get_queryset(self):
+        queryset = self.model.objects.filter(pk=self.kwargs["pk"])
+        if self.request.method == "POST":
+            queryset = queryset.select_for_update(of=("self",))
+        document = queryset.first()
+        return document if document and document.can_submit_file else None
 
     def form_valid(self, form: DocumentUpdateForm) -> HttpResponse:
-        uploaded_file = self.request.FILES.get("document")
+        ext = os.path.splitext(form.cleaned_data["document"].name)[1].lower()
+        if ext in BLOCKED_EXTENSIONS:
+            form.add_error(
+                "document", _("File type %(ext)s is not allowed.") % {"ext": ext}
+            )
+            return self.form_invalid(form)
 
-        if uploaded_file:
-            ext = os.path.splitext(uploaded_file.name)[1].lower()
-            if ext in BLOCKED_EXTENSIONS:
-                messages.error(
-                    self.request, _("File type %(ext)s is not allowed.") % {"ext": ext}
-                )
-                refreshed = htmx_refresh_document_request_container(self.request)
-                if refreshed is not None:
-                    return refreshed
-                return HorillaRedirect(self.request)
-
-        if form.is_valid():
-            if form.instance.pk:
-                messages.success(self.request, _("Document uploaded successfully"))
-                try:
-                    notify.send(
-                        self.request.user.employee_get,
-                        recipient=self.request.user.employee_get.get_reporting_manager().employee_user_id,
-                        verb=gettext_noop("%(employee_get)s uploaded a document"),
-                        verb_params={
-                            "employee_get": str(self.request.user.employee_get)
-                        },
-                        redirect=reverse(
-                            "employee-view-individual",
-                            kwargs={"obj_id": self.request.user.employee_get.id},
-                        ),
-                        icon="chatbox-ellipses",
-                    )
-                except Exception:
-                    pass
-            form.instance.status = "requested"
-            form.save()
-            refreshed = htmx_refresh_document_request_container(self.request)
-            if refreshed is not None:
-                return refreshed
-            return HorillaRedirect(self.request)
-
-        return super().form_valid(form)
+        form.instance.status = "requested"
+        form.instance.reject_reason = None
+        document = form.save()
+        messages.success(self.request, _("Document uploaded successfully"))
+        employee = document.employee_id
+        manager = employee.get_reporting_manager()
+        if manager and manager.employee_user_id:
+            notify.send(
+                self.request.user.employee_get,
+                recipient=manager.employee_user_id,
+                verb=gettext_noop("%(employee_get)s uploaded a document"),
+                verb_params={"employee_get": str(employee)},
+                redirect=reverse("employee-view-individual", kwargs={"obj_id": employee.id}),
+                icon="chatbox-ellipses",
+            )
+        refreshed = htmx_refresh_document_request_container(self.request)
+        if refreshed is not None:
+            return refreshed
+        return HorillaRedirect(self.request)
 
 
 @method_decorator(login_required, name="dispatch")
@@ -304,19 +289,19 @@ class DocumentRequestNav(HorillaNavView):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.search_url = reverse("document-request-filter-view")
-        self.create_attrs = f"""
+        can_manage = is_reportingmanager(self.request)
+        if self.request.user.has_perm("horilla_documents.add_documentrequest") or can_manage:
+            self.create_attrs = f"""
                             data-toggle="oh-modal-toggle"
                             data-target="#genericModal"
                             hx-target="#genericModalBody"
                             hx-get="{reverse_lazy('document-request-create')}"
                             """
 
-        if self.request.user.has_perm(
-            "employee.change_employee"
-        ) or is_reportingmanager(self.request):
+        if self.request.user.has_perm("employee.change_employee") or can_manage:
             if self.request.user.has_perm(
                 "horilla_documents.change_documentrequest"
-            ) or is_reportingmanager(self.request):
+            ) or can_manage:
                 self.actions = [
                     {
                         "action": _("Bulk Approve Requests"),
@@ -574,6 +559,8 @@ class DocumentIndividualTabList(DocumentListView):
                 hx-target="#genericModalBody"
                 data-toggle="oh-modal-toggle"
                 data-target="#genericModal"
+                data-create-dialog-trigger
+                tabindex="0"
                 """
 
     def __init__(self, **kwargs: Any) -> None:

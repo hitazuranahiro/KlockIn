@@ -667,7 +667,8 @@ function switchGeneralTab(e) {
 function toggleReimbursmentType(element) {
     if (element.val() == "reimbursement") {
         $("#genericModalBody [name=attachment]").parent().show();
-        $("#genericModalBody [name=attachment]").attr("required", true);
+        var receipt = $("#genericModalBody [name=attachment]");
+        receipt.prop("required", receipt.attr("data-receipt-required") !== "false");
         $("#genericModalBody [name=leave_type_id]")
             .parent().parent()
             .hide()
@@ -1483,6 +1484,11 @@ window.confirm = function (message) {
     );
     if (!triggerEl) return;
 
+    // HTMX may replace the row while the confirmation is open. Its cleanup
+    // clears the data on the original element before the user confirms.
+    const path = triggerEl["htmx-internal-data"]?.path;
+    const verb = triggerEl["htmx-internal-data"]?.verb;
+
     Swal.fire({
         text: message,
         icon: "question",
@@ -1493,9 +1499,6 @@ window.confirm = function (message) {
         cancelButtonText: i18nMessages.cancel,
     }).then((result) => {
         if (result.isConfirmed) {
-            // Read HTMX data from the trigger element
-            var path = triggerEl["htmx-internal-data"]?.path;
-            var verb = triggerEl["htmx-internal-data"]?.verb;
             var hxTarget = handleHtmxTarget(triggerEl, path, verb);
             var hxVals = $(triggerEl).attr("hx-vals")
                 ? JSON.parse($(triggerEl).attr("hx-vals"))
@@ -1564,6 +1567,7 @@ window.confirm = function (message) {
                     }
                 }
             } else if (triggerEl.tagName.toLowerCase() === "button") {
+                if (!path || !verb || !hxTarget) return;
                 if (verb === "post") {
                     htmx.ajax("POST", path, {
                         target: hxTarget,

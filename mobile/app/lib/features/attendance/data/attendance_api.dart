@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 
 import '../../../core/api/api_failure.dart';
 import '../../../core/api/error_interceptor.dart';
+import '../../../core/api/pagination.dart';
 import '../../../core/auth/session.dart';
 import 'attendance_models.dart';
 import 'correction_models.dart';
@@ -31,52 +32,43 @@ class AttendanceApi {
     final day = DateFormat('yyyy-MM-dd');
 
     try {
-      final responses = await Future.wait([
-        // Scoped to this person and this month. Unscoped, the endpoint
-        // returns every employee's rows the caller may see -- 948 for an
-        // admin on the demo -- and "the first row" was somebody's September
-        // only by ordering luck.
-        _dio.get<dynamic>(
-          '/attendance/attendance-hour-account/',
-          queryParameters: {
-            'employee_id': employeeId,
-            'month': monthName,
-            'year': '${month.year}',
-          },
-        ),
-        _dio.get<dynamic>(
-          '/attendance/my-attendance/',
-          // The list ignores date filters, so fetch a generous page and
-          // narrow client-side; 100 is the server's page-size cap.
-          queryParameters: {'page_size': pageSize},
-        ),
-      ]);
-
-      final (late, early) = await _lateAndEarly(
+      final account = _dio.get<dynamic>(
+        '/attendance/attendance-hour-account/',
+        queryParameters: {
+          'employee_id': employeeId,
+          'month': monthName,
+          'year': '${month.year}',
+        },
+      );
+      final history = allApiPages(
+        _dio,
+        '/attendance/my-attendance/',
+        AttendanceDay.fromJson,
+        pageSize: pageSize,
+      );
+      final stats = _lateAndEarly(
         employeeId,
         day.format(first),
         day.format(last),
       );
+      await Future.wait([account, history, stats]);
+      final days = await history;
+      final (late, early) = await stats;
 
       return AttendanceOverview(
         hourAccount: _hourAccountFor(
-          responses[0].data,
+          (await account).data,
           employeeId: employeeId,
           month: monthName,
           year: month.year,
         ),
-        days: responses[1].data is Map<String, dynamic>
-            ? Paged.fromJson<AttendanceDay>(
-                responses[1].data as Map<String, dynamic>,
-                AttendanceDay.fromJson,
-              )
-            : const Paged<AttendanceDay>(results: [], count: 0),
+        days: Paged<AttendanceDay>(results: days, count: days.length),
         month: first,
         lateIns: late,
         earlyOuts: early,
       );
-    } on DioException catch (e) {
-      final failure = e.error;
+    } on DioException catch (error) {
+      final failure = error.error;
       throw failure is ApiFailure ? failure : const ApiUnknown();
     }
   }

@@ -45,10 +45,11 @@
     </style>
 
     <div class="bg-white p-3 rounded-md shadow-card oh-tabs">
-        <div class="flex gap-1 flex-wrap mb-3">
+        <div class="flex gap-1 flex-wrap mb-3" role="group" aria-label="{% trans 'Request types' %}">
             <button
                 type="button"
                 class="oh-tabs__tab requests-tab-btn"
+                aria-pressed="false"
                 data-tab-id="shift-request"
                 data-url="{% url 'requests-shift-request-tab' %}"
             >
@@ -57,6 +58,7 @@
             <button
                 type="button"
                 class="oh-tabs__tab requests-tab-btn"
+                aria-pressed="false"
                 data-tab-id="shift-inbox"
                 data-url="{% url 'requests-shift-inbox-tab' %}"
             >
@@ -65,6 +67,7 @@
             <button
                 type="button"
                 class="oh-tabs__tab requests-tab-btn"
+                aria-pressed="false"
                 data-tab-id="work-type"
                 data-url="{% url 'requests-work-type-tab' %}"
             >
@@ -73,6 +76,7 @@
             <button
                 type="button"
                 class="oh-tabs__tab requests-tab-btn"
+                aria-pressed="false"
                 data-tab-id="document"
                 data-url="{% url 'requests-document-tab' %}"
             >
@@ -97,9 +101,10 @@
                 if (!url) return;
                 var tabId = buttonEl.getAttribute("data-tab-id");
                 document.querySelectorAll(".requests-tab-btn").forEach(function (btn) {
-                    btn.classList.remove("oh-tabs__tab--active");
+                    var active = btn === buttonEl;
+                    btn.classList.toggle("oh-tabs__tab--active", active);
+                    btn.setAttribute("aria-pressed", String(active));
                 });
-                buttonEl.classList.add("oh-tabs__tab--active");
                 if (persist !== false && tabId) {
                     try {
                         localStorage.setItem(STORAGE_KEY, tabId);

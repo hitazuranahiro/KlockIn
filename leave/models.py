@@ -1977,7 +1977,7 @@ class LeaveRequest(HorillaModel):
 
         return overlapping_requests
 
-    def save(self, *args, **kwargs):
+    def calculate_effective_days(self):
         self.requested_days = calculate_requested_days(
             self.start_date,
             self.end_date,
@@ -1992,6 +1992,8 @@ class LeaveRequest(HorillaModel):
         else:
             self.exclude_leaves()
 
+    def save(self, *args, **kwargs):
+        self.calculate_effective_days()
         if self.status in ["cancelled", "rejected"]:
             self.leave_clashes_count = 0
         else:
@@ -2046,7 +2048,7 @@ class LeaveRequest(HorillaModel):
     def clean(self):
         cleaned_data = super().clean()
         leave_type = getattr(self, "leave_type_id", None)
-        if not leave_type:  # 836
+        if not leave_type or self.start_date is None or self.end_date is None:
             return
         attachment = getattr(self, "attachment", None)
         requ_days = set(self.requested_dates())
@@ -2249,12 +2251,11 @@ class LeaveRequest(HorillaModel):
             )
             self.requested_days = self.requested_days - company_leave_count
 
-    def no_approval(self):
-        employee_id = self.employee_id
-        leave_type_id = self.leave_type_id
-        available_leave = AvailableLeave.objects.get(
-            leave_type_id=leave_type_id, employee_id=employee_id
-        )
+    def no_approval(self, available_leave=None):
+        if available_leave is None:
+            available_leave = AvailableLeave.objects.get(
+                leave_type_id=self.leave_type_id, employee_id=self.employee_id
+            )
         if self.requested_days > available_leave.available_days:
             leave = self.requested_days - available_leave.available_days
             self.approved_available_days = available_leave.available_days

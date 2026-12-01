@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../../core/api/pagination.dart';
 import '../../../core/auth/session.dart';
 import 'payroll_models.dart';
 
@@ -12,20 +13,12 @@ class PayrollApi {
 
   Future<List<PayslipSummary>> fetchPayslips() async {
     try {
-      final response = await _dio.get<dynamic>('/payroll/payslip/');
-      final body = response.data;
-      final raw = switch (body) {
-        final Map<String, dynamic> map => map['results'],
-        final List list => list,
-        _ => null,
-      };
-      if (raw is! List) return const [];
-
-      final payslips =
-          raw.map(PayslipSummary.fromJson).whereType<PayslipSummary>().toList()
-            // Newest first: the one someone opens the screen for is the last one
-            // they were paid.
-            ..sort((a, b) => b.endDate.compareTo(a.endDate));
+      final payslips = await allApiPages(
+        _dio,
+        '/payroll/payslip/',
+        PayslipSummary.fromJson,
+      );
+      payslips.sort((a, b) => b.endDate.compareTo(a.endDate));
       return payslips;
     } on DioException catch (e) {
       final failure = e.error;

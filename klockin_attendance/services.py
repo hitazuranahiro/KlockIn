@@ -130,6 +130,14 @@ def _check_geofence(employee, latitude, longitude):
         )
 
 
+def nearby_punches(employee, moment):
+    return AttendancePunch.objects.filter(
+        employee=employee,
+        punched_at__gt=moment - REPEAT_WINDOW,
+        punched_at__lt=moment + REPEAT_WINDOW,
+    )
+
+
 def ingest_punch(user, data, received_at, source, *, browser_request=None):
     """Commit immutable evidence once, serialize device and time checks per employee."""
     from .projection import project_punch
@@ -164,11 +172,7 @@ def ingest_punch(user, data, received_at, source, *, browser_request=None):
             punched_at = (
                 device_punched_at if source == AttendancePunch.Source.OFFLINE else received_at
             )
-            if AttendancePunch.objects.filter(
-                employee=employee,
-                punched_at__gt=punched_at - REPEAT_WINDOW,
-                punched_at__lt=punched_at + REPEAT_WINDOW,
-            ).exists():
+            if nearby_punches(employee, punched_at).exists():
                 raise PunchRejected(
                     "punch_too_soon", "Punches must be at least three minutes apart.", 409
                 )

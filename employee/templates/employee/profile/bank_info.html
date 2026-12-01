@@ -1,7 +1,7 @@
 {% load i18n %}
 <div class="oh-general__tab-target oh-profile-section mb-4 d-none" id="bank">
     <div class="oh-profile-section__card">
-        <form action="" method="post">
+        <form action="{% url 'edit-profile' %}" method="post">
 
             {% csrf_token %}
             <div class="row">

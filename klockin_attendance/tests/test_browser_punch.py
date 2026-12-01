@@ -108,6 +108,25 @@ class BrowserPunchTests(IngestionFixture, TestCase):
         conflict = self.submit(uuid=uuid, latitude="14.600000")
         self.assertEqual(conflict.status_code, 409)
 
+    def test_browser_preflight_reports_remaining_time_before_opening_the_camera(self):
+        self.assertEqual(self.submit().status_code, 201)
+        status_url = reverse("klockin-web-punch-status")
+        with patch(
+            "klockin_attendance.web_punch.timezone.now",
+            return_value=self.clock + timedelta(seconds=29.1),
+        ):
+            status = self.client.get(status_url)
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.json(), {"retry_after_seconds": 151})
+        self.assertIn("no-store", status["Cache-Control"])
+        with patch(
+            "klockin_attendance.web_punch.timezone.now",
+            return_value=self.clock + timedelta(minutes=3),
+        ):
+            status = self.client.get(status_url)
+        self.assertEqual(status.json(), {"retry_after_seconds": 0})
+        self.assertEqual(AttendancePunch.objects.count(), 1)
+
     def test_evidence_and_session_request_are_required(self):
         anonymous = APIClient()
         self.assertEqual(self.submit(client=anonymous).status_code, 403)

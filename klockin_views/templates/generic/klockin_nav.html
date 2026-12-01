@@ -223,18 +223,18 @@
     {% endif %}
 
     {% if create_attrs %}
-    <a
+    <{{ create_tag|default:"a" }}
+      {% if create_tag == "button" %}type="button" data-create-dialog-trigger{% endif %}
       class="oh-btn oh-btn--secondary ml-2"
       {{create_attrs|safe}}
       >
       <ion-icon
         name="add-sharp"
         class="mr-1 md hydrated"
-        role="img"
-        aria-label="{% trans 'add sharp' %}"
+        aria-hidden="true"
       ></ion-icon
       >{% trans "Create" %}
-    </a>
+    </{{ create_tag|default:"a" }}>
     {% endif %}
 
   </div>

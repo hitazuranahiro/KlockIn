@@ -25,9 +25,23 @@ class Money {
   /// Thousands separators, two decimals only when they carry information.
   static String _grouped(double value) {
     final negative = value < 0;
-    final abs = value.abs();
-    final whole = abs.truncate();
-    final fraction = abs - whole;
+    if (!value.isFinite) return '—';
+    // The JSON number's decimal representation avoids a binary half-cent
+    // rounding down just because multiplying its double approximation by 100
+    // lands a fraction below the midpoint.
+    final scientific = value.abs().toString().split('e');
+    final exponent = scientific.length == 2 ? int.parse(scientific[1]) : 0;
+    final decimal = scientific.first.split('.');
+    final centPosition = decimal.first.length + exponent + 2;
+    final padded = decimal.join().padRight(centPosition + 1, '0');
+    var cents = BigInt.zero;
+    if (centPosition >= 0) {
+      cents = BigInt.parse('0${padded.substring(0, centPosition)}');
+      if (int.parse(padded[centPosition]) >= 5) cents += BigInt.one;
+    }
+    final hundred = BigInt.from(100);
+    final whole = cents ~/ hundred;
+    final fraction = (cents % hundred).toInt();
 
     final digits = whole.toString();
     final buffer = StringBuffer();
@@ -36,8 +50,8 @@ class Money {
       buffer.write(digits[i]);
     }
 
-    final text = fraction > 0.004
-        ? '$buffer.${(fraction * 100).round().toString().padLeft(2, '0')}'
+    final text = fraction > 0
+        ? '$buffer.${fraction.toString().padLeft(2, '0')}'
         : buffer.toString();
     return negative ? '-$text' : text;
   }

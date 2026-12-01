@@ -46,6 +46,7 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
   }
 
   Widget _body(RequestInbox? inbox, {Object? error}) {
+    final incomplete = inbox != null && inbox.incompleteSources.isNotEmpty;
     final visible = switch (_filter) {
       _Filter.all => inbox?.requests,
       _Filter.pending => inbox?.open,
@@ -83,12 +84,16 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
           runSpacing: AppSpace.x4,
           children: [
             _RequestFilter(
-              label: inbox == null ? 'All' : 'All ${inbox.requests.length}',
+              label: inbox == null || incomplete
+                  ? 'All'
+                  : 'All ${inbox.requests.length}',
               selected: _filter == _Filter.all,
               select: () => setState(() => _filter = _Filter.all),
             ),
             _RequestFilter(
-              label: inbox == null ? 'Pending' : 'Pending ${inbox.open.length}',
+              label: inbox == null || incomplete
+                  ? 'Pending'
+                  : 'Pending ${inbox.open.length}',
               selected: _filter == _Filter.pending,
               select: () => setState(() => _filter = _Filter.pending),
             ),
@@ -100,6 +105,31 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
           ],
         ),
         const Divider(height: 1, color: AppColors.line),
+        if (incomplete)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpace.x14),
+            child: Semantics(
+              liveRegion: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Some requests could not load',
+                    style: AppText.cardTitle,
+                  ),
+                  Text(
+                    inbox.incompleteSources
+                        .map((kind) => kind.label)
+                        .join(', '),
+                  ),
+                  TextButton(
+                    onPressed: () => ref.invalidate(requestInboxProvider),
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (error != null)
           Padding(
             padding: const EdgeInsets.only(top: AppSpace.x14),
@@ -124,7 +154,7 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
           const AppCard.skeleton(height: 64),
           const SizedBox(height: AppSpace.x8),
           const AppCard.skeleton(height: 64),
-        ] else if (visible.isEmpty)
+        ] else if (visible.isEmpty && !incomplete)
           _EmptyRequests(filter: _filter)
         else
           for (final request in visible) ...[

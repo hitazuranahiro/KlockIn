@@ -134,7 +134,7 @@
     </div>
     {% endif %}
 
-    <div class="flex flex-nowrap items-center gap-2 ml-auto flex-shrink-0 self-center">
+    <div class="flex flex-wrap max-w-full min-w-0 items-center gap-2 ml-auto self-center">
     {% if stored_filters or show_quick_date_filters or row_status_indications %}
         {# All saved quick filters live behind one "Filters" dropdown, so the toolbar's guaranteed-visible width stays small and constant no matter how many filters a user saves. row_status_indications (e.g. Online/Offline) are few and page-defined, so they stay directly visible. #}
         <div class="flex flex-wrap gap-2 items-center">

@@ -54,7 +54,6 @@
     <div hx-get="{% url 'employees-nav' %}?{{ initial_nav_query|default:request.GET.urlencode }}" hx-trigger="load[this.children.length===0]"></div>
   </div>
 
-  {% include "generic/components.html" %}
 
   <div
     class="oh-checkpoint-badge mb-2"

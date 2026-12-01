@@ -1280,7 +1280,11 @@
                             '/announcement-single-view/' + row.dataset.annId + '/?instance_ids=' + encodeURIComponent(JSON.stringify(annIds)),
                             { target: '#objectDetailsModalTarget', swap: 'innerHTML' }
                         ).then(function () {
-                            document.getElementById('objectDetailsModal').classList.add('oh-modal--show');
+                            var dialog = document.getElementById('objectDetailsModal');
+                            dialog.classList.add('oh-modal--show');
+                            document.dispatchEvent(new CustomEvent('klockin:dialog-open', {
+                                detail: { trigger: row, dialog: dialog }
+                            }));
                             htmx.process(document.getElementById('objectDetailsModalTarget'));
                         });
                     }

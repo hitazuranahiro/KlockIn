@@ -3,11 +3,15 @@
 `ticket_individual_view` and `ticket_detail` apply the same rule.
 """
 
+from base64 import b64encode
+from tempfile import TemporaryDirectory
+
 from django.contrib.auth.models import Permission
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from helpdesk.models import Ticket, TicketType
+from helpdesk.models import Attachment, Comment, Ticket, TicketType
 from klockin.testkit import make_company, make_employee, make_user
 
 
@@ -88,3 +92,61 @@ class TicketViewAuthorizationTests(TestCase):
     def test_assignee_still_sees_the_ticket(self):
         self.ticket.assigned_to.add(self.other)
         self.assertTrue(self._allowed(self._get(self.other_user)))
+
+    def test_owner_opens_comment_attachment_with_a_different_id_from_ticket(self):
+        contents = b"Employee's supporting document"
+        comment = Comment.objects.create(
+            comment="Here is the supporting document.",
+            employee_id=self.owner,
+            ticket=self.ticket,
+        )
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            attachment = Attachment.objects.create(
+                id=self.ticket.pk + 5,
+                ticket=self.ticket,
+                comment=comment,
+                file=SimpleUploadedFile("support.txt", contents),
+            )
+            self.client.force_login(self.owner_user)
+            response = self.client.get(
+                reverse("view-ticket-document", kwargs={"doc_id": attachment.pk}),
+                HTTP_HX_REQUEST="true",
+            )
+
+        self.assertContains(response, b64encode(contents).decode())
+
+    def test_ticket_owner_can_remove_legacy_attachment_with_a_different_id(self):
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            attachment = Attachment.objects.create(
+                id=self.ticket.pk + 10,
+                ticket=self.ticket,
+                file=SimpleUploadedFile("legacy.txt", b"Old support note"),
+            )
+            self.client.force_login(self.owner_user)
+            url = reverse("delete-ticket-document", kwargs={"doc_id": attachment.pk})
+            response = self.client.get(url, HTTP_HX_REQUEST="true")
+            self.assertEqual(response.status_code, 405)
+            self.assertTrue(Attachment.objects.filter(pk=attachment.pk).exists())
+
+            response = self.client.delete(url, HTTP_HX_REQUEST="true")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Attachment.objects.filter(pk=attachment.pk).exists())
+
+    def test_assignee_cannot_remove_another_users_attachment(self):
+        self.ticket.assigned_to.add(self.other)
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            attachment = Attachment.objects.create(
+                ticket=self.ticket,
+                created_by=self.owner_user,
+                file=SimpleUploadedFile("owner.txt", b"Owner's support note"),
+            )
+            self.client.force_login(self.other_user)
+            detail = self.client.get(reverse("ticket-detail", args=[self.ticket.pk]))
+            url = reverse("delete-ticket-document", kwargs={"doc_id": attachment.pk})
+            self.assertNotContains(detail, url)
+
+            response = self.client.delete(url, HTTP_HX_REQUEST="true")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Attachment.objects.filter(pk=attachment.pk).exists())

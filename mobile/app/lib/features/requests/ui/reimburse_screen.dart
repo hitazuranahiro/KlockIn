@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,16 +13,11 @@ import '../../../shared/widgets/app_card.dart';
 import '../../../shared/widgets/app_primitives.dart';
 import '../../../shared/widgets/app_top_bar.dart';
 import '../../../shared/widgets/toast.dart';
+import '../../punch/ui/punch_camera_screen.dart';
 import '../data/request_models.dart';
 import '../data/requests_api.dart';
 
-/// Screen 12 of the handoff: an expense claim.
-///
-/// No receipt capture in this pass. `attachment` is a nullable field
-/// server-side, so a claim without one is a complete, valid request, not a
-/// partial one -- and camera/file-picker access is a real dependency and a
-/// permission prompt to add for a screen that works without it. Add
-/// `image_picker` here when a receipt is actually asked for.
+/// Submit an expense with a readable receipt photo.
 class ReimburseScreen extends ConsumerStatefulWidget {
   const ReimburseScreen({super.key});
 
@@ -37,6 +34,8 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
   String? _error;
   String? _titleError;
   String? _amountError;
+  Uint8List? _receipt;
+  String? _receiptError;
 
   @override
   void dispose() {
@@ -52,7 +51,22 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
       firstDate: DateTime.now().subtract(const Duration(days: 365)),
       lastDate: DateTime.now(),
     );
-    if (picked != null) setState(() => _incurredOn = picked);
+    if (mounted && picked != null) setState(() => _incurredOn = picked);
+  }
+
+  Future<void> _takeReceipt() async {
+    FocusScope.of(context).unfocus();
+    final image = await Navigator.of(context).push<Uint8List>(
+      MaterialPageRoute(
+        builder: (_) => const PunchCameraScreen(forReceipt: true),
+      ),
+    );
+    if (mounted && image != null) {
+      setState(() {
+        _receipt = image;
+        _receiptError = null;
+      });
+    }
   }
 
   Future<void> _submit() async {
@@ -60,6 +74,7 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
       _error = null;
       _titleError = null;
       _amountError = null;
+      _receiptError = null;
     });
 
     final session = ref.read(sessionProvider);
@@ -70,11 +85,17 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
       setState(() => _titleError = 'Say what this is for.');
       return;
     }
-    // The numeric keypad follows the device locale, so some users can only
-    // type a comma as the decimal separator.
-    final amount = double.tryParse(_amount.text.trim().replaceAll(',', '.'));
-    if (amount == null || amount <= 0) {
-      setState(() => _amountError = 'Enter the amount you paid.');
+    final amount = parseExpenseAmount(
+      _amount.text,
+      Localizations.localeOf(context).toLanguageTag(),
+    );
+    if (amount == null) {
+      setState(() => _amountError = 'Enter a valid amount greater than zero.');
+      return;
+    }
+    final receipt = _receipt;
+    if (receipt == null) {
+      setState(() => _receiptError = 'Take a photo of the receipt.');
       return;
     }
 
@@ -89,6 +110,7 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
               incurredOn: _incurredOn,
             ),
             session.user.id,
+            receipt: receipt,
           );
       ref.invalidate(requestInboxProvider);
       ref.read(toastProvider.notifier).show('Reimbursement claim submitted');
@@ -109,6 +131,7 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
           AppTopBar(title: 'Reimbursement claim', onBack: () => context.pop()),
           Expanded(
             child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(
                 AppSpace.screen,
                 AppSpace.x6,
@@ -186,10 +209,11 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
                 const SizedBox(height: AppSpace.x14),
                 AppCard(
                   onTap: _pickDate,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const EyebrowLabel('Date incurred'),
+                      const SizedBox(height: AppSpace.x6),
                       Text(
                         DateFormat('EEE d MMM yyyy').format(_incurredOn),
                         style: AppText.cardTitle.copyWith(
@@ -202,6 +226,37 @@ class _ReimburseScreenState extends ConsumerState<ReimburseScreen> {
                 ),
 
                 const SizedBox(height: AppSpace.x20),
+                AppCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const EyebrowLabel('Receipt photo'),
+                      if (_receipt case final image?) ...[
+                        const SizedBox(height: AppSpace.x8),
+                        Image.memory(
+                          image,
+                          height: 112,
+                          semanticLabel: 'Attached receipt',
+                        ),
+                      ],
+                      TextButton.icon(
+                        onPressed: _busy ? null : _takeReceipt,
+                        icon: const Icon(Icons.camera_alt_outlined),
+                        label: Text(
+                          _receipt == null
+                              ? 'Take receipt photo'
+                              : 'Retake receipt photo',
+                        ),
+                      ),
+                      if (_receiptError case final failure?)
+                        Text(
+                          failure,
+                          style: AppText.meta.copyWith(color: AppColors.danger),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpace.x14),
                 AppButton(
                   label: _busy ? 'Submitting…' : 'Submit claim',
                   onPressed: _busy ? null : _submit,

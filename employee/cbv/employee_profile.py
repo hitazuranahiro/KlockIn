@@ -216,7 +216,7 @@ class EmployeeProfileView(HorillaProfileView):
                     "title": _("Edit Profile"),
                     "src": f"/{settings.STATIC_URL}images/ui/editing.png",
                     "accessibility": "employee.cbv.accessibility.edit_accessibility",
-                    "attrs": """onclick="window.location.href='{cbv_employee_profile_edi_url}'" """,
+                    "attrs": """href="{cbv_employee_profile_edi_url}" """,
                 },
                 {
                     "title": _("Send password reset link"),

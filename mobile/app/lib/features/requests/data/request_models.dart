@@ -11,6 +11,8 @@
 /// to render and one place to look when a status reads wrong.
 library;
 
+import 'package:intl/intl.dart';
+
 import '../../attendance/data/missed_punch_models.dart';
 
 enum RequestKind {
@@ -149,9 +151,13 @@ class WorkRequest {
 
 /// Everything the Requests tab shows, already merged and ordered.
 class RequestInbox {
-  const RequestInbox({required this.requests});
+  const RequestInbox({
+    required this.requests,
+    this.incompleteSources = const [],
+  });
 
   final List<WorkRequest> requests;
+  final List<RequestKind> incompleteSources;
 
   static const empty = RequestInbox(requests: []);
 
@@ -284,9 +290,7 @@ class AssetRequestDraft {
   };
 }
 
-/// An expense claim. Receipt capture is not built in this pass --
-/// `attachment` is optional server-side, so a claim without one is a
-/// complete, valid request, not a partial one.
+/// Expense details sent alongside the receipt photo.
 class ReimbursementDraft {
   const ReimbursementDraft({
     required this.title,
@@ -313,4 +317,29 @@ class ReimbursementDraft {
     'badge_id': '-',
     'employee_full_name': '-',
   };
+}
+
+/// Parses a positive expense using the active decimal and grouping separators.
+double? parseExpenseAmount(String raw, String locale) {
+  final symbols = NumberFormat.decimalPattern(locale).symbols;
+  final input = raw.trim();
+  final decimal = RegExp.escape(symbols.DECIMAL_SEP);
+  final group = RegExp.escape(symbols.GROUP_SEP);
+  final localPattern = RegExp(
+    r'^(?:\d+|\d{1,3}(?:' + group + r'\d{3})+)(?:' + decimal + r'\d+)?$',
+  );
+  final alternatePattern = RegExp(r'^\d+[.,]\d+$');
+  final String canonical;
+  if (localPattern.hasMatch(input)) {
+    canonical = input
+        .replaceAll(symbols.GROUP_SEP, '')
+        .replaceAll(symbols.DECIMAL_SEP, '.');
+  } else if (alternatePattern.hasMatch(input)) {
+    // Some numeric keyboards still emit the other decimal separator.
+    canonical = input.replaceAll(',', '.');
+  } else {
+    return null;
+  }
+  final amount = double.tryParse(canonical);
+  return amount != null && amount.isFinite && amount > 0 ? amount : null;
 }

@@ -466,6 +466,11 @@ class ReimbursementsDetailView(HorillaDetailedView):
         "avatar": "employee_id__get_avatar",
     }
 
+    def get_queryset(self):
+        return filter_own_records(
+            self.request, super().get_queryset(), "payroll.view_reimbursement"
+        )
+
 
 @method_decorator(login_required, name="dispatch")
 @method_decorator(is_leave_encashment_enabled(), name="dispatch")
@@ -506,7 +511,7 @@ class ReimbursementsFormView(HorillaFormView):
         # self-service employee creating their own request -- an admin/
         # manager with add/view_reimbursement can still create one for
         # anyone regardless of that employee's own eligibility.
-        instance = Reimbursement.objects.filter(pk=kwargs.get("pk")).first()
+        instance = self.get_queryset()
         record_type = request.GET.get("type") or (instance.type if instance else None)
         if record_type == "leave_encashment" and not leave_encashment_visible_to(
             request
@@ -515,6 +520,14 @@ class ReimbursementsFormView(HorillaFormView):
                 request, message=_("Sorry, Leave Encashment is not enabled.")
             )
         return super().dispatch(request, *args, **kwargs)
+
+    def get_queryset(self):
+        queryset = Reimbursement.objects.filter(
+            pk=self.kwargs.get("pk"), status="requested"
+        )
+        return filter_own_records(
+            self.request, queryset, "payroll.change_reimbursement"
+        ).first()
 
     # Maps Reimbursement.type -> the singular, tab-matching label to show
     # on the form (Reimbursement.get_type_display() exists too, but its
@@ -546,7 +559,7 @@ class ReimbursementsFormView(HorillaFormView):
             title = self.type_display_titles.get(
                 self.form.instance.type, _("Reimbursement / Encashment")
             )
-            self.form_class.verbose_name = _("Update %(title)s") % {"title": title}
+            self.form.verbose_name = _("Update %(title)s") % {"title": title}
         return context
 
     def form_valid(self, form: ReimbursementForm) -> HttpResponse:

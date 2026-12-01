@@ -515,6 +515,22 @@ class Attachment(HorillaModel):
         related_name="comment_attachment",
     )
 
+    @property
+    def related_ticket(self):
+        return self.ticket or (self.comment.ticket if self.comment_id else None)
+
+    def can_be_deleted_by(self, user):
+        if not user.is_authenticated:
+            return False
+        if user.has_perm("helpdesk.delete_attachment"):
+            return True
+        if self.created_by_id:
+            return self.created_by_id == user.pk
+
+        # Older uploads can lack a creator. Their associated employee owns them.
+        parent = self.comment if self.comment_id else self.ticket
+        return bool(parent and parent.employee_id.employee_user_id_id == user.pk)
+
     def get_file_format(self):
         image_format = [".jpg", ".jpeg", ".png", ".svg"]
         audio_format = [".m4a", ".mp3"]

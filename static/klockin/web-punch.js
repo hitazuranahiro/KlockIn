@@ -222,12 +222,36 @@
         if (preview === state) showMessage(status, address || "Street address unavailable.");
     }
 
-    function openPreview(button) {
+    const preflight = document.querySelector("[data-punch-preflight]");
+    let checking = false;
+
+    async function openPreview(button) {
         if (dialog.open) return;
         if (typeof dialog.showModal !== "function" || !globalThis.crypto?.randomUUID) {
             window.alert("Open KlockIN in a current browser over HTTPS to capture a punch.");
             return;
         }
+        if (checking) return;
+        checking = true;
+        button.setAttribute("aria-busy", "true");
+        showMessage(preflight, "");
+        try {
+            const result = await requestJSON(dialog.dataset.statusUrl);
+            if (!Number.isInteger(result.retry_after_seconds)) {
+                throw new Error("Could not verify your punch. Please try again.");
+            }
+            if (result.retry_after_seconds > 0) {
+                showMessage(preflight, `Wait ${duration(result.retry_after_seconds)} before recording another punch.`);
+                return;
+            }
+        } catch (error) {
+            showMessage(preflight, error.message);
+            return;
+        } finally {
+            button.removeAttribute("aria-busy");
+            checking = false;
+        }
+        if (!button.isConnected) return;
         preview = {
             action: button.dataset.webPunch,
             uuid: crypto.randomUUID(),

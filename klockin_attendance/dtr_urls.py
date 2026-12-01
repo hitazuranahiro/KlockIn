@@ -1,7 +1,7 @@
 from django.urls import path
 
 from . import audit, dtr, missed_punch_views
-from .web_punch import BrowserPunchLocationView, BrowserPunchView
+from .web_punch import BrowserPunchLocationView, BrowserPunchStatusView, BrowserPunchView
 
 urlpatterns = [
     path("", dtr.attendance_workspace, name="klockin-attendance"),
@@ -16,6 +16,7 @@ urlpatterns = [
         name="klockin-missed-punch-decision",
     ),
     path("web-punch/", BrowserPunchView.as_view(), name="klockin-web-punch"),
+    path("web-punch/status/", BrowserPunchStatusView.as_view(), name="klockin-web-punch-status"),
     path("web-punch/location/", BrowserPunchLocationView.as_view(), name="klockin-web-punch-location"),
     path("export/", dtr.attendance_export, name="klockin-attendance-export"),
     path("day/<int:pk>/", dtr.attendance_detail, name="klockin-attendance-detail"),

@@ -1231,7 +1231,6 @@ def can_access_ticket(request, ticket):
 
 @login_required
 @hx_request_required
-@ticket_owner_can_enter(perm="helpdesk.view_ticket", model=Ticket)
 def view_ticket_document(request, doc_id):
     """
     This function used to view the uploaded document in the modal.
@@ -1249,10 +1248,7 @@ def view_ticket_document(request, doc_id):
             request, message=_("No Attachment found matching the query.")
         )
 
-    ticket = document_obj.ticket or (
-        document_obj.comment.ticket if document_obj.comment else None
-    )
-    if not can_access_ticket(request, ticket):
+    if not can_access_ticket(request, document_obj.related_ticket):
         return HorillaRedirect(
             request, message=_("You do not have permission to view the documents.")
         )
@@ -1278,31 +1274,24 @@ def view_ticket_document(request, doc_id):
 
 @login_required
 @hx_request_required
-@ticket_owner_can_enter(perm="helpdesk.view_ticket", model=Ticket)
+@require_http_methods(["DELETE"])
 def delete_ticket_document(request, doc_id):
-    """
-    This function used to delete the uploaded document in the modal.
-    Parameters:
+    """Remove a file the user owns or has permission to delete."""
+    document = Attachment.find(doc_id)
+    if document is None:
+        messages.error(request, _("No Attachment found matching the query."))
+        return HttpResponse(status=404)
 
-    request (HttpRequest): The HTTP request object.
-    id (int): The id of the document.
-
-    """
-    document_obj = Attachment.find(doc_id)
-    if document_obj is None:
-        return HorillaRedirect(
-            request, message=_("No Attachment found matching the query.")
+    if not (
+        can_access_ticket(request, document.related_ticket)
+        and document.can_be_deleted_by(request.user)
+    ):
+        messages.error(
+            request, _("You do not have permission to delete this attachment.")
         )
+        return HttpResponse(status=403)
 
-    ticket = document_obj.ticket or (
-        document_obj.comment.ticket if document_obj.comment else None
-    )
-    if not can_access_ticket(request, ticket):
-        return HorillaRedirect(
-            request, message=_("You do not have permission to delete the documents.")
-        )
-
-    document_obj.delete()
+    document.delete()
     messages.success(request, _("Document has been deleted."))
     return HorillaRedirect(request)
 

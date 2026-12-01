@@ -441,18 +441,19 @@
         {% endif %}
 
         {% if create_attrs %}
-            <a
+            <{{ create_tag|default:"a" }}
+                {% if create_tag == "button" %}type="button" data-create-dialog-trigger{% endif %}
                 class="px-4 py-2 bg-brand-600 text-white rounded-md text-xs flex items-center gap-2 hover:bg-brand-800 transition duration-300 cursor-pointer"
                 {{ create_attrs|safe }}
             >
                 <img
                     src="{% static 'klockin_theme/assets/img/icons/more.svg' %}"
-                    alt="{% trans 'Create' %}"
+                    alt=""
                     width="13"
                     class="filter brightness-0 invert"
                 >
                 {% if create_label %}{{ create_label }}{% else %}{% trans "Create" %}{% endif %}
-            </a>
+            </{{ create_tag|default:"a" }}>
         {% endif %}
     </div>
 </div>

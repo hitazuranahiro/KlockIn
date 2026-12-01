@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../../core/api/pagination.dart';
 import '../../../core/auth/session.dart';
 import 'employee_models.dart';
 
@@ -19,30 +20,18 @@ class EmployeeApi {
   /// it is given, and says so when that is just one row.
   Future<List<DirectoryEntry>> fetchDirectory({String? search}) async {
     try {
-      final response = await _dio.get<dynamic>(
+      final employees = await allApiPages(
+        _dio,
         '/employee/list/employees/',
+        DirectoryEntry.fromJson,
         queryParameters: {
           if (search != null && search.isNotEmpty) 'search': search,
-          'page_size': 50,
         },
       );
-
-      final body = response.data;
-      final raw = switch (body) {
-        final Map<String, dynamic> map => map['results'],
-        final List list => list,
-        _ => null,
-      };
-      if (raw is! List) return const [];
-
-      return raw
-          .map(DirectoryEntry.fromJson)
-          .whereType<DirectoryEntry>()
-          .toList()
-        ..sort(
-          (a, b) =>
-              a.fullName.toLowerCase().compareTo(b.fullName.toLowerCase()),
-        );
+      employees.sort(
+        (a, b) => a.fullName.toLowerCase().compareTo(b.fullName.toLowerCase()),
+      );
+      return employees;
     } on DioException catch (e) {
       final failure = e.error;
       throw failure is ApiFailure ? failure : const ApiUnknown();

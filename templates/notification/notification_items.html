@@ -16,7 +16,7 @@
         <div class="oh-navbar__notification-links" x-show="visible">
             <a
                 class="oh-navbar__notification-tray-link mr-2"
-                hx-get="{% url 'read-notifications' %}"
+                hx-post="{% url 'read-notifications' %}"
                 hx-target="#notificationContainer"
                 x-show="!markRead"
                 @click="markRead = true"
@@ -25,7 +25,7 @@
             </a>
             <a
                 class="oh-navbar__notification-tray-link oh-navbar__notification-tray-link--danger"
-                hx-get="{% url 'clear-notifications' %}"
+                hx-post="{% url 'clear-notifications' %}"
                 hx-target="#notificationContainer"
             >
                 <ion-icon name="close-outline" class="mr-1"></ion-icon> {% trans "Clear" %}

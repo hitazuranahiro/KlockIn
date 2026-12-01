@@ -25,3 +25,8 @@ def is_department_manager(employee, ticket):
     return DepartmentManager.objects.filter(
         manager=employee, department=department
     ).exists()
+
+
+@register.filter
+def can_delete_ticket_attachment(attachment, user):
+    return attachment.can_be_deleted_by(user)

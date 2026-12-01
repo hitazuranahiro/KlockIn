@@ -6,14 +6,14 @@ Covers the employee export and the attendance export, which share the scoping in
 
 import io
 import json
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 import pandas as pd
 from django.contrib.auth.models import Permission
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from attendance.models import Attendance
+from attendance.models import Attendance, AttendanceActivity
 from klockin.testkit import make_company, make_employee, make_user
 from klockin.testkit.factories import make_attendance
 
@@ -63,6 +63,24 @@ class ExportScopingTests(TestCase):
         return [p.pk for p in self.people.values()]
 
     # -- attendance export ---------------------------------------------------
+
+    def test_employee_exports_own_activity_without_an_edit_permission(self):
+        for key in ("alice", "bravo"):
+            AttendanceActivity.objects.create(
+                employee_id=self.people[key],
+                attendance_date=date.today(),
+                clock_in_date=date.today(),
+                clock_in=time(9),
+            )
+        client = Client()
+        client.force_login(self.users["alice"])
+        response = client.get(
+            reverse("attendance-activity-info-export"),
+            {"selected_fields": ["employee_id", "attendance_date"]},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Alice", self._text(response))
+        self.assertNotIn("Bravo", self._text(response))
 
     def test_plain_employee_gets_only_their_own_attendance_by_id(self):
         response = self._export(

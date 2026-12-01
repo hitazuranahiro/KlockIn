@@ -305,3 +305,17 @@
         display: none;
     }
 }
+.kp-preflight:not([hidden]) {
+    position: absolute;
+    inset-block-start: calc(100% + 0.4rem);
+    inset-inline-end: var(--workspace-gutter, 1rem);
+    max-inline-size: min(23rem, calc(100vw - 2rem));
+    margin: 0;
+    padding: 0.65rem 0.85rem;
+    border: 1px solid var(--workspace-line, #dae2ef);
+    border-radius: 0.6rem;
+    background: var(--workspace-surface, white);
+    color: var(--workspace-ink, #13233b);
+    box-shadow: 0 5px 18px rgb(18 44 81 / 18%);
+    font-size: 0.875rem;
+}

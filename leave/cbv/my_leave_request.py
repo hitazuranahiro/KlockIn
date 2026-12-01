@@ -3,19 +3,16 @@ This page is handled the cbv of my leave request page
 """
 
 import contextlib
-from datetime import datetime
 from typing import Any
 
 from django.contrib import messages
-from django.db.models import Q
+from django.db import transaction
 from django.http import HttpResponse
-from django.shortcuts import render
-from django.urls import resolve, reverse, reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext_noop
 
-from base.models import CompanyLeaves, Holidays
 from klockin.http.response import HorillaRedirect
 from klockin_views.cbv_methods import login_required
 from klockin_views.generic.cbv.views import (
@@ -27,12 +24,7 @@ from klockin_views.generic.cbv.views import (
 )
 from leave.filters import UserLeaveRequestFilter
 from leave.forms import UserLeaveRequestCreationForm
-from leave.methods import (
-    calculate_requested_days,
-    company_leave_dates_list,
-    holiday_dates_list,
-)
-from leave.models import AvailableLeave, LeaveRequest, LeaveType, leave_requested_dates
+from leave.models import AvailableLeave, LeaveRequest, LeaveType
 from leave.threading import LeaveMailSendThread
 from notifications.signals import notify
 
@@ -304,6 +296,9 @@ class MyLeaveRequestDetailView(HorillaDetailedView):
     ]
     action_method = "detail_leave_actions"
 
+    def get_queryset(self):
+        return super().get_queryset().filter(employee_id=self.request.user.employee_get)
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         if not self.instance:
@@ -322,379 +317,91 @@ class MyLeaveRequestDetailView(HorillaDetailedView):
 
 @method_decorator(login_required, name="dispatch")
 class MyLeaveRequestForm(HorillaFormView):
-    """
-    form view
-    """
+    """Create or update this employee's own leave request."""
 
     form_class = UserLeaveRequestCreationForm
     model = LeaveRequest
     template_name = "cbv/my_leave_request/form/inherit.html"
-
     new_display_title = _("Create Request")
+    view_id = "myleaverequest"
 
-    # def get_initial(self) -> dict:
-    #     initial = super().get_initial()
-    #     emp = self.request.user.employee_get
-    #     initial["employee_id"] = emp
-    #     return initial
+    def get_queryset(self):
+        return LeaveRequest.objects.filter(
+            pk=self.kwargs.get("pk"),
+            employee_id=self.request.user.employee_get,
+            status="requested",
+        ).first()
 
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        self.request.my_leave_request = "my_leave_request"
-        emp = self.request.user.employee_get
-        available_leaves = AvailableLeave.objects.filter(employee_id=emp)
-        assigned_leave_types = LeaveType.objects.filter(
-            id__in=available_leaves.values_list("leave_type_id", flat=True)
+    def init_form(self, *args, data=None, files=None, instance=None, **kwargs):
+        employee = self.request.user.employee_get
+        initial = self.get_initial()
+        selected_leave = self.kwargs.get("leave")
+        if selected_leave is not None:
+            initial["leave_type_id"] = selected_leave
+        if data is not None:
+            data = data.copy()
+            data["employee_id"] = employee.pk
+            if selected_leave is not None:
+                data["leave_type_id"] = selected_leave
+        form = self.form_class(
+            data, files, instance=instance, initial=initial, employee=employee
         )
-        self.form.fields["leave_type_id"].queryset = assigned_leave_types
-        self.form.fields["employee_id"].initial = emp
-
-        if self.form.instance.pk:
-            leave_request = LeaveRequest.objects.get(id=self.form.instance.pk)
-            if (
-                self.request.user.employee_get == leave_request.employee_id
-                and leave_request.status != "approved"
-            ):
-                self.form_class(
-                    employee=leave_request.employee_id, instance=leave_request
-                )
-            self.form_class.verbose_name = _("Leave Request Update")
-
-        context["form"] = self.form
-        context["view_id"] = "myleaverequest"
-
-        return context
-
-    # def form_invalid(self, form: Any) -> HttpResponse:
-
-    #     form = self.form_class(self.request.POST)
-    #     if not form.is_valid():
-    #         errors = form.errors.as_data()
-    #         return render(
-    #             self.request, self.template_name, {"form": form, "errors": errors}
-    #         )
-    #     return super().form_invalid(form)
+        if selected_leave is not None:
+            field = form.fields["leave_type_id"]
+            field.queryset = field.queryset.filter(pk=selected_leave)
+        if instance:
+            form.verbose_name = _("Leave Request Update")
+        return form
 
     def form_valid(self, form: UserLeaveRequestCreationForm) -> HttpResponse:
-        def _done():
-            if self.request.META.get("HTTP_HX_REQUEST"):
-                return self.HttpResponse(targets_to_reload=["#userRequestReload"])
-            return HorillaRedirect(self.request)
-
-        emp = self.request.user.employee_get
-        emp_id = emp.id
-        form = self.form_class(
-            self.request.POST, instance=self.form.instance, employee=emp
-        )
-        if form.is_valid():
-            self.form_class(
-                self.request.POST, self.request.FILES, instance=self.form.instance
-            )
-            if form.instance.pk:
-                leave_request = form.save(commit=False)
-
-                start_date = leave_request.start_date
-                end_date = leave_request.end_date
-                start_date_breakdown = leave_request.start_date_breakdown
-                end_date_breakdown = leave_request.end_date_breakdown
-                leave_type = leave_request.leave_type_id
-                employee = self.request.user.employee_get
-                available_leave = AvailableLeave.objects.get(
-                    employee_id=employee, leave_type_id=leave_type
-                )
-                available_total_leave = (
-                    available_leave.available_days + available_leave.carryforward_days
-                )
-                requested_days = calculate_requested_days(
-                    start_date, end_date, start_date_breakdown, end_date_breakdown
-                )
-                requested_dates = leave_requested_dates(start_date, end_date)
-                holidays = Holidays.objects.filter(
-                    Q(is_specific=False) | Q(employees=employee)
-                )
-                holiday_dates = holiday_dates_list(holidays)
-                company_leaves = CompanyLeaves.objects.all()
-                company_leave_dates = company_leave_dates_list(
-                    company_leaves, start_date, end_date
-                )
-                if (
-                    leave_type.exclude_company_leave == "yes"
-                    and leave_type.exclude_holiday == "yes"
-                ):
-                    total_leaves = list(set(holiday_dates + company_leave_dates))
-                    total_leave_count = sum(
-                        requested_date in total_leaves
-                        for requested_date in requested_dates
-                    )
-                    requested_days = requested_days - total_leave_count
-                else:
-                    holiday_count = 0
-                    if leave_type.exclude_holiday == "yes":
-                        for requested_date in requested_dates:
-                            if requested_date in holiday_dates:
-                                holiday_count += 1
-                        requested_days = requested_days - holiday_count
-                    if leave_type.exclude_company_leave == "yes":
-                        company_leave_count = sum(
-                            requested_date in company_leave_dates
-                            for requested_date in requested_dates
-                        )
-                        requested_days = requested_days - company_leave_count
-                if requested_days <= available_total_leave:
-                    leave_request.save()
-                    messages.success(
-                        self.request, _("Leave request updated successfully")
-                    )
-                else:
-                    form.add_error(
-                        None,
-                        _("You don't have enough leave days to make the request"),
-                    )
-            else:
-                if int(form.data["employee_id"]) == int(emp_id):
-                    if form.is_valid():
-                        # if form.instance.pk:
-                        leave_request = form.save(commit=False)
-                        save = True
-                        if leave_request.leave_type_id.require_approval == "no":
-                            employee_id = leave_request.employee_id
-                            leave_type_id = leave_request.leave_type_id
-                            available_leave = AvailableLeave.objects.get(
-                                leave_type_id=leave_type_id, employee_id=employee_id
-                            )
-                            if (
-                                leave_request.requested_days
-                                > available_leave.available_days
-                            ):
-                                leave = (
-                                    leave_request.requested_days
-                                    - available_leave.available_days
-                                )
-                                leave_request.approved_available_days = (
-                                    available_leave.available_days
-                                )
-                                available_leave.available_days = 0
-                                available_leave.carryforward_days = (
-                                    available_leave.carryforward_days - leave
-                                )
-                                leave_request.approved_carryforward_days = leave
-                            else:
-                                available_leave.available_days = (
-                                    available_leave.available_days
-                                    - leave_request.requested_days
-                                )
-                                leave_request.approved_available_days = (
-                                    leave_request.requested_days
-                                )
-                            leave_request.status = "approved"
-                            available_leave.save()
-                        if save:
-                            leave_request.created_by = self.request.user.employee_get
-                            leave_request.save()
-                            messages.success(
-                                self.request,
-                                _("Leave request created successfully"),
-                            )
-                            with contextlib.suppress(Exception):
-                                notify.send(
-                                    self.request.user.employee_get,
-                                    recipient=leave_request.employee_id.employee_work_info.reporting_manager_id.employee_user_id,
-                                    verb=gettext_noop(
-                                        "New leave request created for %(employee)s."
-                                    ),
-                                    verb_params={
-                                        "employee": str(leave_request.employee_id)
-                                    },
-                                    icon="people-circle",
-                                    redirect=reverse("request-view")
-                                    + f"?id={leave_request.id}",
-                                )
-                            mail_thread = LeaveMailSendThread(
-                                self.request, leave_request, type="request"
-                            )
-                            mail_thread.start()
-                            form = UserLeaveRequestCreationForm(employee=emp)
-                            if (
-                                len(LeaveRequest.objects.filter(employee_id=emp_id))
-                                == 1
-                            ):
-                                return _done()
-                            form.save(commit=False)
-
-                        return _done()
-                else:
-                    messages.error(self.request, _("You don't have permission"))
-
-            return _done()
-        return super().form_valid(form)
-
-
-@method_decorator(login_required, name="dispatch")
-class MyLeaveRequestSingleForm(HorillaFormView):
-    """
-    single leave request form
-    """
-
-    model = LeaveRequest
-    form_class = UserLeaveRequestCreationForm
-    new_display_title = _("Leave Request")
-    template_name = "cbv/my_leave_request/form/inherit.html"
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
+        leave_request = form.save(commit=False)
+        created = leave_request.pk is None
         employee = self.request.user.employee_get
-        resolved = resolve(self.request.path_info)
-        leave_id = resolved.kwargs.get("leave")
-        leave_type = LeaveType.objects.filter(id=leave_id)
-        form = self.form_class(
-            initial={"employee_id": employee, "leave_type_id": leave_type.first()}
-        )
-
-        self.form_class.verbose_name = _("Leave Request")
-        form.fields["leave_type_id"].queryset = leave_type
-
-        context["form"] = form
-        # The form's leave type / date fields hx-include "#myleaverequestForm"
-        # (leave/forms.py) to send the whole form to the available-leave-count
-        # request. The form's id is "<view_id>Form", so without this fixed
-        # view_id it was a random id and the include matched nothing.
-        context["view_id"] = "myleaverequest"
-        return context
-
-    def form_invalid(self, form: Any) -> HttpResponse:
-        employee = self.request.user.employee_get
-        form = self.form_class(self.request.POST, employee=employee)
-        self.form_class.verbose_name = _("Leave Request")
-        errors = form.errors.as_data()
-        return render(
-            self.request,
-            self.template_name,
-            {"form": form, "errors": errors, "view_id": "myleaverequest"},
-        )
-
-    def form_valid(self, form: UserLeaveRequestCreationForm) -> HttpResponse:
-        employee = self.request.user.employee_get
-        resolved = resolve(self.request.path_info)
-        leave_id = resolved.kwargs.get("leave")
-        leave_type = LeaveType.objects.get(id=leave_id)
-        form = self.form_class(self.request.POST, self.request.FILES, employee=employee)
-        start_date = datetime.strptime(self.request.POST.get("start_date"), "%Y-%m-%d")
-        end_date = datetime.strptime(self.request.POST.get("end_date"), "%Y-%m-%d")
-        start_date_breakdown = self.request.POST.get("start_date_breakdown")
-        end_date_breakdown = self.request.POST.get("end_date_breakdown")
-        available_leave = AvailableLeave.objects.get(
-            employee_id=employee, leave_type_id=leave_type
-        )
-        available_total_leave = (
-            available_leave.available_days + available_leave.carryforward_days
-        )
-        requested_days = calculate_requested_days(
-            start_date, end_date, start_date_breakdown, end_date_breakdown
-        )
-        requested_dates = leave_requested_dates(start_date, end_date)
-        requested_dates = [date.date() for date in requested_dates]
-        holidays = Holidays.objects.filter(Q(is_specific=False) | Q(employees=employee))
-        holiday_dates = holiday_dates_list(holidays)
-        company_leaves = CompanyLeaves.objects.all()
-        company_leave_dates = company_leave_dates_list(
-            company_leaves, start_date, end_date
-        )
-        if (
-            leave_type.exclude_company_leave == "yes"
-            and leave_type.exclude_holiday == "yes"
-        ):
-            total_leaves = list(set(holiday_dates + company_leave_dates))
-            total_leave_count = sum(
-                requested_date in total_leaves for requested_date in requested_dates
-            )
-            requested_days = requested_days - total_leave_count
-        else:
-            holiday_count = 0
-            if leave_type.exclude_holiday == "yes":
-                for requested_date in requested_dates:
-                    if requested_date in holiday_dates:
-                        holiday_count += 1
-                requested_days = requested_days - holiday_count
-            if leave_type.exclude_company_leave == "yes":
-                company_leave_count = sum(
-                    requested_date in company_leave_dates
-                    for requested_date in requested_dates
-                )
-                requested_days = requested_days - company_leave_count
-        overlapping_requests = LeaveRequest.objects.filter(
-            employee_id=employee, start_date__lte=end_date, end_date__gte=start_date
-        ).exclude(status__in=["cancelled", "rejected"])
-        if overlapping_requests.exists():
-            form.add_error(
-                None, _("There is already a leave request for this date range")
-            )
-            return self.form_invalid(form)
-        elif requested_days <= available_total_leave or form.instance.status not in [
-            "approved"
-        ]:
-            if form.is_valid():
-                leave_request = form.save(commit=False)
-                save = True
-                leave_request.leave_type_id = leave_type
-                leave_request.employee_id = employee
-
+        with transaction.atomic():
+            if created:
+                leave_request.created_by = employee
                 if leave_request.leave_type_id.require_approval == "no":
-                    employee_id = leave_request.employee_id
-                    leave_type_id = leave_request.leave_type_id
-                    available_leave = AvailableLeave.objects.get(
-                        leave_type_id=leave_type_id, employee_id=employee_id
+                    balances = AvailableLeave.objects.select_for_update(of=("self",))
+                    balance = balances.get(
+                        employee_id=employee,
+                        leave_type_id=leave_request.leave_type_id,
                     )
-                    if leave_request.requested_days > available_leave.available_days:
-                        leave = (
-                            leave_request.requested_days
-                            - available_leave.available_days
+                    leave_request.calculate_effective_days()
+                    if leave_request.requested_days > balance.total_leave_days:
+                        form.add_error(
+                            None,
+                            _("Does not have sufficient leave balance for the requested dates."),
                         )
-                        leave_request.approved_available_days = (
-                            available_leave.available_days
-                        )
-                        available_leave.available_days = 0
-                        available_leave.carryforward_days = (
-                            available_leave.carryforward_days - leave
-                        )
-                        leave_request.approved_carryforward_days = leave
-                    else:
-                        available_leave.available_days = (
-                            available_leave.available_days
-                            - leave_request.requested_days
-                        )
-                        leave_request.approved_available_days = (
-                            leave_request.requested_days
-                        )
-                    leave_request.status = "approved"
-                    available_leave.save()
-                if save:
-                    leave_request.created_by = employee
-                    leave_request.save()
-                    messages.success(
-                        self.request, _("Leave request created successfully")
+                        return self.form_invalid(form)
+                    leave_request.no_approval(balance)
+            leave_request.save()
+
+        if created:
+            messages.success(self.request, _("Leave request created successfully"))
+            manager = employee.employee_work_info.reporting_manager_id
+            if manager and manager.employee_user_id:
+                with contextlib.suppress(Exception):
+                    notify.send(
+                        employee,
+                        recipient=manager.employee_user_id,
+                        verb=gettext_noop(
+                            "New leave request created for %(employee)s."
+                        ),
+                        verb_params={"employee": str(employee)},
+                        icon="people-circle",
+                        redirect=reverse("request-view") + f"?id={leave_request.pk}",
                     )
-                    with contextlib.suppress(Exception):
-                        notify.send(
-                            self.request.user.employee_get,
-                            recipient=leave_request.employee_id.employee_work_info.reporting_manager_id.employee_user_id,
-                            verb=gettext_noop(
-                                "You have a new leave request to validate."
-                            ),
-                            icon="people-circle",
-                            redirect=reverse("request-view")
-                            + f"?id={leave_request.id}",
-                        )
-                    if self.request.META.get("HTTP_HX_REQUEST"):
-                        return self.HttpResponse(
-                            targets_to_reload=["#userRequestReload"]
-                        )
-                    return HorillaRedirect(self.request)
-                else:
-                    form.add_error(
-                        None,
-                        _("You don't have enough leave days to make the request"),
-                    )
-                    return self.form_invalid(form)
-            else:
-                return self.form_invalid(form)
-        return super().form_valid(form)
+            if self.kwargs.get("leave") is None:
+                LeaveMailSendThread(self.request, leave_request, type="request").start()
+        else:
+            messages.success(self.request, _("Leave request updated successfully"))
+
+        if self.request.headers.get("HX-Request"):
+            return self.HttpResponse(targets_to_reload=["#userRequestReload"])
+        return HorillaRedirect(self.request)
+
+
+class MyLeaveRequestSingleForm(MyLeaveRequestForm):
+    """Start a request for the leave type selected from a balance card."""
+
+    new_display_title = _("Leave Request")

@@ -91,6 +91,34 @@ body:has([class*="customize-panel--open"]) .quick-actions {
     outline-offset: 2px;
 }
 
+@media (max-width: 640px) {
+    .workspace-shell:has([data-quick-actions]):not(:has([class*="customize-panel--open"])) {
+        --quick-actions-dock-height: calc(3.65rem + env(safe-area-inset-bottom));
+    }
+
+    .workspace-shell:has([data-quick-actions]) .workspace-scroll {
+        height: calc(100vh - var(--quick-actions-dock-height, 0px));
+        height: calc(100dvh - var(--quick-actions-dock-height, 0px));
+    }
+
+    .workspace-shell .quick-actions {
+        display: flex;
+        align-items: start;
+        inset: auto 0 0;
+        height: var(--quick-actions-dock-height);
+        margin: 0;
+        box-sizing: border-box;
+        padding: 0.42rem var(--workspace-gutter, 1rem) env(safe-area-inset-bottom);
+        border-top: 1px solid var(--workspace-line, #dce5ef);
+        background: var(--workspace-surface, #fff);
+    }
+
+    .workspace-shell .quick-actions-panel {
+        inset-inline-start: var(--workspace-gutter, 1rem);
+        bottom: calc(100% + 0.4rem);
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .quick-actions-toggle .material-icons {
         transition: none;

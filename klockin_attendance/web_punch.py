@@ -3,12 +3,15 @@
 import ipaddress
 import logging
 from dataclasses import dataclass
+from math import ceil
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import OperationalError
 from django.template.loader import render_to_string
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
@@ -29,7 +32,7 @@ from employee.models import Employee
 from .address import preview_punch_address, resolve_punch_address
 from .models import AttendancePunch
 from .serializers import BrowserLocationSerializer, BrowserPunchSerializer
-from .services import PunchRejected, ingest_punch
+from .services import REPEAT_WINDOW, PunchRejected, ingest_punch, nearby_punches
 from .views import PunchMultipartParser
 from .workday import shift_schedules, workday_date
 
@@ -189,6 +192,26 @@ def _rejected_response(error):
 class BrowserAttendanceView(APIView):
     authentication_classes = (SessionAuthentication,)
     permission_classes = (IsAuthenticated,)
+
+
+@method_decorator(never_cache, name="dispatch")
+class BrowserPunchStatusView(BrowserAttendanceView):
+    def get(self, request):
+        employee = Employee._base_manager.filter(employee_user_id=request.user.pk).first()
+        try:
+            _check_browser_access(request, employee)
+        except PunchRejected as error:
+            return _rejected_response(error)
+
+        moment = timezone.now()
+        latest = (
+            nearby_punches(employee, moment)
+            .order_by("-punched_at")
+            .values_list("punched_at", flat=True)
+            .first()
+        )
+        seconds = ceil((latest + REPEAT_WINDOW - moment).total_seconds()) if latest else 0
+        return Response({"retry_after_seconds": seconds})
 
 
 class BrowserPunchView(BrowserAttendanceView):

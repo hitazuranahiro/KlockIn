@@ -167,10 +167,11 @@
                                     </button>
                                 {% endif %}
                             {% endif %}
-                        {% else %}
-                            <button
+                        {% endif %}
+                        {% if document.can_submit_file %}
+                            <button type="button"
                                 class="oh-btn oh-btn--sq-sm bg-primary-300 text-brand-600 hover:bg-brand-600 hover:text-white transition"
-                                title="{% trans 'Upload Document' %}"
+                                title="{% if document.document %}{% trans 'Replace Document' %}{% else %}{% trans 'Upload Document' %}{% endif %}"
                                 hx-get="{% url 'file-upload' document.id %}"
                                 hx-target="#genericModalBody"
                                 data-document-id="{{ document.id }}"

@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../../core/api/pagination.dart';
 import '../../../core/auth/session.dart';
 import '../../attendance/data/missed_punch_models.dart';
 import 'request_models.dart';
@@ -21,20 +24,34 @@ class RequestsApi {
   Future<RequestInbox> fetchInbox() async {
     final results = await Future.wait([
       _collect(
+        RequestKind.shift,
         '/base/shift-requests/',
         (v) => WorkRequest.fromShiftLike(v, RequestKind.shift),
       ),
       _collect(
+        RequestKind.workType,
         '/base/worktype-requests/',
         (v) => WorkRequest.fromShiftLike(v, RequestKind.workType),
       ),
-      _collect('/asset/asset-requests/', WorkRequest.fromAssetRequest),
+      _collect(
+        RequestKind.asset,
+        '/asset/asset-requests/',
+        WorkRequest.fromAssetRequest,
+      ),
       // Note the spelling: the server's route really is "reimbusement".
-      _collect('/payroll/reimbusement/', WorkRequest.fromReimbursement),
-      _collect(missedPunchPath, WorkRequest.fromMissedPunch, paginate: true),
+      _collect(
+        RequestKind.reimbursement,
+        '/payroll/reimbusement/',
+        WorkRequest.fromReimbursement,
+      ),
+      _collect(
+        RequestKind.attendance,
+        missedPunchPath,
+        WorkRequest.fromMissedPunch,
+      ),
     ]);
 
-    final merged = results.expand((r) => r).toList()
+    final merged = results.expand((r) => r.requests).toList()
       // Newest first, and anything undated last rather than pinned to the top
       // by a null sorting as epoch.
       ..sort((a, b) {
@@ -44,29 +61,38 @@ class RequestsApi {
         return b.date!.compareTo(a.date!);
       });
 
-    return RequestInbox(requests: merged);
+    final missing = results.where((r) => r.error != null).toList();
+    if (missing.length == results.length && merged.isEmpty) {
+      throw missing.first.error!;
+    }
+    return RequestInbox(
+      requests: merged,
+      incompleteSources: missing.map((r) => r.kind).toList(),
+    );
   }
 
-  Future<List<WorkRequest>> _collect(
+  Future<({RequestKind kind, List<WorkRequest> requests, ApiFailure? error})>
+  _collect(
+    RequestKind kind,
     String path,
-    WorkRequest? Function(Object?) parse, {
-    bool paginate = false,
-  }) async {
+    WorkRequest? Function(Object?) parse,
+  ) async {
     final results = <WorkRequest>[];
     try {
-      for (var page = 1; ; page++) {
-        final response = await _dio.get<dynamic>(
-          path,
-          queryParameters: paginate ? {'page': page, 'page_size': 100} : null,
-        );
-        final body = response.data;
-        results.addAll(_items(body, parse));
-        if (!paginate || body is! Map || body['next'] == null) break;
+      await for (final page in apiPages(_dio, path, parse)) {
+        results.addAll(page);
       }
-    } on DioException {
-      // Keep the available requests from other sources and earlier pages.
+    } on DioException catch (error) {
+      final failure = error.error;
+      return (
+        kind: kind,
+        requests: results,
+        error: failure is ApiFailure ? failure : const ApiUnknown(),
+      );
+    } on ApiFailure catch (error) {
+      return (kind: kind, requests: results, error: error);
     }
-    return results;
+    return (kind: kind, requests: results, error: null);
   }
 
   // --- lookups for the create screens ---------------------------------
@@ -82,8 +108,7 @@ class RequestsApi {
 
   Future<List<T>> _list<T>(String path, T? Function(Object?) parse) async {
     try {
-      final response = await _dio.get<dynamic>(path);
-      return _items(response.data, parse);
+      return await allApiPages(_dio, path, parse);
     } on DioException catch (e) {
       final failure = e.error;
       throw failure is ApiFailure ? failure : const ApiUnknown();
@@ -174,12 +199,19 @@ class RequestsApi {
 
   Future<void> submitReimbursement(
     ReimbursementDraft draft,
-    int employeeId,
-  ) async {
+    int employeeId, {
+    required Uint8List receipt,
+  }) async {
     try {
       await _dio.post<dynamic>(
         '/payroll/reimbusement/',
-        data: draft.toJson(employeeId),
+        data: FormData.fromMap({
+          ...draft.toJson(employeeId),
+          'attachment': MultipartFile.fromBytes(
+            receipt,
+            filename: 'receipt.jpg',
+          ),
+        }),
       );
     } on DioException catch (e) {
       final failure = e.error;

@@ -186,6 +186,22 @@ class PayslipPDFLayoutsTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertNotIn(b"QA-001", response.content)
 
+    def test_landscape_keeps_the_net_pay_on_one_page_for_a_short_payslip(self):
+        snapshot = self.payslip.pay_head_data
+        snapshot["pretax_deductions"] = []
+        snapshot["post_tax_deductions"] = []
+        self.payslip.save(update_fields=["pay_head_data"])
+        save_export_preferences(
+            self.user, {"payslip": {"note": "Synthetic payroll export note."}}
+        )
+
+        response = self.client.get(self.pdf_url, {"template": "landscape"})
+        text, sizes = self._read_pdf(response)
+        self.assertEqual(len(sizes), 1)
+        self.assertIn("Total net pay:", text)
+        self.assertIn("14800.00", text)
+        self.assertIn("Synthetic payroll export note.", text)
+
     def test_compact_and_landscape_keep_last_rows_on_long_payslips(self):
         self.payslip.pay_head_data["allowances"].extend(
             {"title": f"Recorded allowance {index:02d}", "amount": 10}

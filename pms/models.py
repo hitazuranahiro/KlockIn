@@ -6,7 +6,7 @@ from dateutil.relativedelta import relativedelta
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Value
 from django.db.models.functions import Concat
 from django.urls import reverse, reverse_lazy
@@ -1718,16 +1718,13 @@ class EmployeeBonusPoint(HorillaModel):
             context={"instance": self},
         )
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
-        if not BonusPoint.objects.filter(employee_id=self.employee_id).exists():
-            bonus_point = BonusPoint.objects.create(
-                employee_id=self.employee_id,
-                points=self.bonus_point,
-                reason=self.based_on,
-            )
-        else:
-            bonus_point = BonusPoint.objects.get(employee_id=self.employee_id)
+        bonus_point, _ = BonusPoint.objects.select_for_update(of=("self",)).get_or_create(
+            employee_id_id=self.employee_id_id,
+            defaults={"reason": self.based_on},
+        )
         bonus_point.points += self.bonus_point
         bonus_point.reason = self.based_on
         bonus_point.save()

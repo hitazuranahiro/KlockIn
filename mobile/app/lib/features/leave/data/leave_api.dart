@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../../core/api/pagination.dart';
 import '../../../core/auth/session.dart';
 import 'leave_models.dart';
 
@@ -13,16 +14,23 @@ class LeaveApi {
   /// Loads the employee's balances and requests alongside the holiday calendar.
   Future<LeaveOverview> fetchOverview() async {
     try {
-      final payloads = await Future.wait<Object?>([
-        _dio.get<dynamic>('/leave/available-leave/').then((r) => r.data),
-        _dio.get<dynamic>('/leave/user-request/').then((r) => r.data),
-        _holidayData(),
-      ]);
+      final balances = allApiPages(
+        _dio,
+        '/leave/available-leave/',
+        LeaveBalance.fromJson,
+      );
+      final requests = allApiPages(
+        _dio,
+        '/leave/user-request/',
+        LeaveRequestSummary.fromJson,
+      );
+      final holidays = _holidays();
+      await Future.wait([balances, requests, holidays]);
 
       return LeaveOverview(
-        balances: _list(payloads[0], LeaveBalance.fromJson),
-        requests: _list(payloads[1], LeaveRequestSummary.fromJson),
-        holidays: _upcoming(_list(payloads[2], Holiday.fromJson)),
+        balances: await balances,
+        requests: await requests,
+        holidays: _upcoming(await holidays),
       );
     } on DioException catch (e) {
       final failure = e.error;
@@ -30,13 +38,12 @@ class LeaveApi {
     }
   }
 
-  Future<Object?> _holidayData() async {
+  Future<List<Holiday>> _holidays() async {
     try {
-      final response = await _dio.get<dynamic>('/leave/holiday/');
-      return response.data;
+      return await allApiPages(_dio, '/leave/holiday/', Holiday.fromJson);
     } on DioException catch (error) {
       // Some roles can manage their leave without viewing the holiday calendar.
-      if (error.response?.statusCode == 403) return null;
+      if (error.response?.statusCode == 403) return const [];
       rethrow;
     }
   }
@@ -86,18 +93,6 @@ class LeaveApi {
       final failure = e.error;
       throw failure is ApiFailure ? failure : const ApiUnknown();
     }
-  }
-
-  /// Handles both a paginated envelope and a bare list, because this API is
-  /// not consistent about which it returns.
-  List<T> _list<T>(Object? body, T? Function(Object?) item) {
-    final raw = switch (body) {
-      final Map<String, dynamic> map => map['results'],
-      final List list => list,
-      _ => null,
-    };
-    if (raw is! List) return const [];
-    return raw.map(item).whereType<T>().toList();
   }
 
   /// Past holidays are history, not plans.

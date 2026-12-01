@@ -153,7 +153,9 @@ class _PayslipsServer implements HttpClientAdapter {
     Stream<List<int>>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    expect(options.uri.toString(), '$_host/api/v1/payroll/payslip/');
+    expect(options.uri.origin, _host);
+    expect(options.uri.path, '/api/v1/payroll/payslip/');
+    expect(options.queryParameters['page'], 1);
     final token = options.headers['Authorization'] as String;
     final employeeId = int.parse(token.split('-').last);
     return ResponseBody.fromString(

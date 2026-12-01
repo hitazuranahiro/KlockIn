@@ -3,8 +3,9 @@
 {% if notifications %}
     {% for notification in notifications %}
         <div class="border border-dark-50 p-3 rounded-md mb-2 relative">
-            <button
+            <button type="button"
                 class="absolute top-2 right-2 text-xs"
+                aria-label="{% blocktrans with verb=notification.get_translated_verb %}Delete {{ verb }}{% endblocktrans %}"
                 hx-post="{% url 'delete-notifications' notification.id %}"
                 hx-target="closest div.border"
                 hx-swap="outerHTML"

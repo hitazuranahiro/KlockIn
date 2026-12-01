@@ -12,23 +12,21 @@
 	<div
 		class="oh-main__titlebar oh-main__titlebar--left d-flex align-items-center"
 	>
-		<ul class="oh-general__tabs oh-profile-section__tab">
+		<ul class="oh-general__tabs oh-profile-section__tab" id="self-profile-tabs">
 			<li class="oh-general__tab">
-				<a
-					href="#"
+				<button
+					type="button"
 					class="oh-general__tab-link oh-general__tab-link--active"
-					data-action="general-tab"
 					data-target="#personal"
-					>{% trans "Personal Info" %}</a
+					>{% trans "Personal Info" %}</button
 				>
 			</li>
 			<li class="oh-general__tab">
-				<a
-					href="#"
+				<button
+					type="button"
 					class="oh-general__tab-link"
-					data-action="general-tab"
 					data-target="#bank"
-					>{% trans "Bank Info" %}</a
+					>{% trans "Bank Info" %}</button
 				>
 			</li>
 		</ul>
@@ -54,32 +52,24 @@
 			reader.readAsDataURL(file);
 		});
 
-		// Active tab script
-		function activeEmpTab() {
-			var activeTab = localStorage.getItem("activeEmpTab")
+		const tabs = document.querySelectorAll("#self-profile-tabs [data-target]");
 
-			if (!["#personal", "#work", "#bank"].includes(activeTab)) {
-				activeTab = "#personal";
-			}
-
-			if (activeTab != null) {
-				$(".oh-general__tab-link--active").removeClass("oh-general__tab-link--active");
-				$(`[data-target='${activeTab}']`).addClass("oh-general__tab-link--active");
-				$(".oh-general__tab-target").addClass("d-none");
-				$(activeTab).removeClass("d-none");
-				if ($(`[data-target="${activeTab}"]`).length > 0) {
-					$(`[data-target="${activeTab}"]`)[0].click();
-				}
-			}
+		function selectProfileTab(activeTab) {
+			tabs.forEach(tab => {
+				const target = tab.dataset.target;
+				const active = target === activeTab;
+				tab.classList.toggle("oh-general__tab-link--active", active);
+				tab.setAttribute("aria-pressed", String(active));
+				document.querySelector(target).classList.toggle("d-none", !active);
+			});
 		}
-		activeEmpTab()
-		$("[data-action=general-tab]").on("click", function (e) {
-			e.preventDefault();
-			const targetId = $(this).attr('data-target');
-			localStorage.setItem("activeEmpTab", targetId)
-			activeEmpTab()
-		});
 
+		const savedTab = localStorage.getItem("activeEmpTab");
+		selectProfileTab(savedTab === "#bank" ? "#bank" : "#personal");
+		tabs.forEach(tab => tab.addEventListener("click", () => {
+			localStorage.setItem("activeEmpTab", tab.dataset.target);
+			selectProfileTab(tab.dataset.target);
+		}));
 	});
 </script>
 

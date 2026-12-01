@@ -1,17 +1,19 @@
 {% load i18n %}
 <div class="flex items-center justify-center gap-1" onclick="event.stopPropagation()">
-    {% if instance.document_request_id and not instance.document %}
+    {% if instance.can_submit_file %}
         <button
+            type="button"
             class="oh-btn oh-btn--light-bkg oh-btn--sq-sm"
-            title="{% trans 'Upload Document' %}"
+            title="{% if instance.document %}{% trans 'Replace Document' %}{% else %}{% trans 'Upload Document' %}{% endif %}"
             hx-get="{% url 'file-upload' instance.id %}"
             hx-target="#genericModalBody"
             data-document-id="{{ instance.id }}"
             data-toggle="oh-modal-toggle"
             data-target="#genericModal"
+            data-create-dialog-trigger
             onclick="event.stopPropagation()"
         >
-            <ion-icon name="cloud-upload-outline"></ion-icon>
+            <ion-icon name="cloud-upload-outline" aria-hidden="true"></ion-icon>
         </button>
     {% else %}
         <button class="oh-btn oh-btn--light-bkg oh-btn--sq-sm" disabled title="{% trans 'Upload Document' %}">

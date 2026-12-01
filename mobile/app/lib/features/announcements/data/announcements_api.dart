@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../../core/api/pagination.dart';
 import '../../../core/auth/session.dart';
 import 'announcement_models.dart';
 
@@ -14,23 +15,14 @@ class AnnouncementsApi {
 
   /// Unexpired announcements for the caller, newest first -- the server
   /// orders and scopes them.
-  // ponytail: one page of 50. Unexpired announcements rarely come close; page
-  // through `next` if a company ever does.
   Future<List<Announcement>> fetchAll() async {
     try {
       // No trailing slash: the route really is `announcement-view`.
-      final response = await _dio.get<dynamic>(
+      return await allApiPages(
+        _dio,
         '/base/announcement-view',
-        queryParameters: {'page_size': 50},
+        Announcement.fromJson,
       );
-      final body = response.data;
-      final raw = switch (body) {
-        final Map<String, dynamic> map => map['results'],
-        final List list => list,
-        _ => null,
-      };
-      if (raw is! List) return const [];
-      return raw.map(Announcement.fromJson).whereType<Announcement>().toList();
     } on DioException catch (e) {
       throw _failure(e);
     }

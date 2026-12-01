@@ -4,9 +4,9 @@
         {% for notification in notifications %}
             <li>
                 <a
-                    href="{{notification.data.redirect}}#"
+                    href="{{ notification.data.redirect|default:'#' }}"
                     class="hover:underline"
-                    onclick="markNotificationAndRedirect(this)"
+                    onclick="event.preventDefault(); markNotificationAndRedirect(this)"
                     id="notificationItem{{notification.id}}"
                     data-id="{{notification.id}}"
                 >{{ notification.get_translated_verb }}</a>
@@ -26,15 +26,6 @@
             </li>
         {% endfor %}
     </ul>
-    <script>
-        $(document).ready(function () {
-            $(".notification-item").on("click", function (event) {
-                event.preventDefault();
-                alert('Hello')
-
-            });
-        });
-    </script>
 {% else %}
     <div class="opacity-30">
         <img
