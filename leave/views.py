@@ -1138,8 +1138,14 @@ def leave_request_delete(request, id):
     return redirect(reverse("request-filter"))
 
 
+def _locked_leave_request(request_id):
+    scope = LeaveRequest.objects.filter(pk=request_id).values("pk")
+    return LeaveRequest.objects.entire().select_for_update().filter(pk__in=scope).first()
+
+
 @login_required
 @manager_can_enter("leave.change_leaverequest")
+@transaction.atomic
 def leave_request_approve(request, id, emp_id=None):
     """
     function used to approve a leave request.
@@ -1154,7 +1160,7 @@ def leave_request_approve(request, id, emp_id=None):
     GET : If `emp_id` is provided, it returns to the "/employee/employee-view/{employee_id}/" template after approval.
           Otherwise, it returns to the default leave request view template.
     """
-    leave_request = LeaveRequest.find(id)
+    leave_request = _locked_leave_request(id)
     if not leave_request:
         return HorillaRedirect(
             request, message=_("No leave request found matching the query.")
@@ -1180,8 +1186,11 @@ def leave_request_approve(request, id, emp_id=None):
             return HorillaRedirect(request)
     leave_type_id = leave_request.leave_type_id
     try:
-        available_leave = AvailableLeave.objects.get(
+        scope = AvailableLeave.objects.filter(
             leave_type_id=leave_type_id, employee_id=employee_id
+        ).values("pk")
+        available_leave = (
+            AvailableLeave.objects.entire().select_for_update().get(pk__in=scope)
         )
     except AvailableLeave.DoesNotExist:
         messages.error(
@@ -1259,6 +1268,9 @@ def leave_request_approve(request, id, emp_id=None):
                             _("You are not an approver for this leave request.")
                         )
                         messages.error(request, error_message)
+                    elif condition_approval.is_approved:
+                        error_message = str(_("You already approved this request."))
+                        messages.error(request, error_message)
                     else:
                         condition_approval.is_approved = True
                         managers = []
@@ -1296,7 +1308,7 @@ def leave_request_approve(request, id, emp_id=None):
                     mail_thread = LeaveMailSendThread(
                         request, leave_request, type="approve"
                     )
-                    mail_thread.start()
+                    transaction.on_commit(mail_thread.start)
         else:
             error_message = str(
                 _(f"{employee_id} dont have enough leave days to approve the request..")
@@ -1348,32 +1360,39 @@ def _posted_ids(request):
 @login_required
 @manager_can_enter("leave.change_leaverequest")
 def leave_request_bulk_approve(request):
-    """
-    Approve a bulk of leave requests. Reports how many ended up approved
-    (X-Hlv-Bulk-Result); the browser shows them in a result dialog.
-    """
+    """Report completed requests and approvals recorded for the next manager."""
     if request.method != "POST":
         return HorillaRedirect(request)
-    request_ids = _posted_ids(request)
-    pending = []
+    request_ids = list(dict.fromkeys(_posted_ids(request)))
+    done = awaiting_approval = 0
+    employee = request.user.employee_get
     for request_id in request_ids:
-        leave_request = LeaveRequest.objects.filter(id=request_id).first()
-        # A request may not be approved by its own employee (superusers may).
-        if leave_request is None or (
-            not request.user.is_superuser
-            and leave_request.employee_id == request.user.employee_get
-        ):
-            continue
-        if leave_request.status == "requested" and (
-            leave_request.start_date >= datetime.today().date()
-            or request.user.has_perm("leave.change_leaverequest")
-        ):
-            pending.append(leave_request.id)
-    for request_id in pending:
-        leave_request_approve(request, request_id)
-    done = LeaveRequest.objects.filter(id__in=pending, status="approved").count()
+        with transaction.atomic():
+            leave_request = _locked_leave_request(request_id)
+            if leave_request is None or leave_request.status != "requested":
+                continue
+            if leave_request.employee_id == employee and not request.user.is_superuser:
+                continue
+            if (
+                leave_request.start_date < datetime.today().date()
+                and not request.user.has_perm("leave.change_leaverequest")
+            ):
+                continue
+            step = LeaveRequestConditionApproval.objects.filter(
+                leave_request_id=leave_request, manager_id=employee, is_approved=False
+            ).first()
+            leave_request_approve(request, request_id)
+            leave_request.refresh_from_db(fields=["status"])
+            if leave_request.status == "approved":
+                done += 1
+            elif step is not None:
+                step.refresh_from_db(fields=["is_approved"])
+                awaiting_approval += int(step.is_approved)
     return with_bulk_result(
-        JsonResponse({"message": "Success"}), done, len(request_ids) - done
+        JsonResponse({"message": "Success"}),
+        done,
+        len(request_ids) - done - awaiting_approval,
+        awaiting_approval=awaiting_approval,
     )
 
 

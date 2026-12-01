@@ -23,6 +23,7 @@ from klockin.testkit import make_company, make_employee, make_user
 from leave.models import (
     AvailableLeave,
     LeaveRequest,
+    LeaveRequestConditionApproval,
     LeaverequestComment,
     LeaverequestFile,
     LeaveType,
@@ -103,6 +104,41 @@ class LeaveManagerScopeTests(TestCase):
         self.assertEqual(self.refreshed_status(), "approved")
 
     # -- reject ----------------------------------------------------------
+
+    def test_bulk_approval_reports_intermediate_step_and_final_decision(self):
+        first = LeaveRequestConditionApproval.objects.create(
+            sequence=1, leave_request_id=self.leave, manager_id=self.manager
+        )
+        second = LeaveRequestConditionApproval.objects.create(
+            sequence=2, leave_request_id=self.leave, manager_id=self.other_manager
+        )
+        url = reverse("leave-requests-bulk-approve")
+        selected = {"ids": json.dumps([self.leave.pk])}
+        first_client = self.client_for(self.manager_user)
+        second_client = self.client_for(self.other_manager_user)
+        balance = AvailableLeave.objects.get(employee_id=self.owner)
+
+        with mock.patch("leave.views.LeaveMailSendThread"):
+            response = first_client.post(url, selected, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual(json.loads(response["X-Hlv-Bulk-Result"]), {
+                "done": 0, "failed": 0, "awaiting_approval": 1
+            })
+            first.refresh_from_db()
+            second.refresh_from_db()
+            self.assertTrue(first.is_approved)
+            self.assertFalse(second.is_approved)
+            self.assertEqual(self.refreshed_status(), "requested")
+            balance.refresh_from_db()
+            self.assertEqual(balance.available_days, 10)
+
+            repeated = first_client.post(url, selected, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual(json.loads(repeated["X-Hlv-Bulk-Result"]), {"done": 0, "failed": 1})
+
+            response = second_client.post(url, selected, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual(json.loads(response["X-Hlv-Bulk-Result"]), {"done": 1, "failed": 0})
+        self.assertEqual(self.refreshed_status(), "approved")
+        balance.refresh_from_db()
+        self.assertEqual(balance.available_days, 9)
 
     def test_other_manager_cannot_reject(self):
         self.client_for(self.other_manager_user).post(

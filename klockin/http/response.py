@@ -48,7 +48,7 @@ class HorillaRedirect(HttpResponseRedirect):
             super().__init__(previous_url)
 
 
-def with_bulk_result(response, done, failed):
+def with_bulk_result(response, done, failed, *, awaiting_approval=0):
     """
     Report the outcome of a bulk approve / reject to the browser.
 
@@ -56,5 +56,8 @@ def with_bulk_result(response, done, failed):
     Rejected) / Failed dialog in place of the per-record toasts, which
     BulkDeleteSummaryMiddleware drops for any response carrying it.
     """
-    response["X-Hlv-Bulk-Result"] = json.dumps({"done": done, "failed": failed})
+    result = {"done": done, "failed": failed}
+    if awaiting_approval:
+        result["awaiting_approval"] = awaiting_approval
+    response["X-Hlv-Bulk-Result"] = json.dumps(result)
     return response

@@ -2129,16 +2129,21 @@ function hlvShowBulkDeleteSummary(r, kind) {
         all: m.allDeleted || "All selected records were deleted.",
         done: m.deleted || "Deleted",
     };
-    var total = r.deleted + r.failed;
+    var awaiting = r.awaitingApproval || 0;
+    var total = r.deleted + awaiting + r.failed;
     var icon, title, text;
     if (total === 0) {
         icon = "info";
         title = words.result;
         text = m.nothingToDelete || "No records were selected.";
-    } else if (r.deleted === 0) {
+    } else if (r.deleted + awaiting === 0) {
         icon = "warning";
         title = words.result;
         text = words.none;
+    } else if (awaiting) {
+        icon = r.failed ? "warning" : "success";
+        title = r.failed ? words.warnings : words.success;
+        text = gettext("Approval steps were saved. Some requests are awaiting the next approver.");
     } else if (r.failed) {
         icon = "warning";
         title = words.warnings;
@@ -2167,6 +2172,7 @@ function hlvShowBulkDeleteSummary(r, kind) {
             '<div style="display:flex;gap:8px;margin-top:12px">' +
             card(total, m.total || "Total", "#e5e7eb", "#f9fafb", "#1f2937") +
             card(r.deleted, words.done, "#bbf7d0", "#f0fdf4", "#15803d") +
+            (awaiting ? card(awaiting, gettext("Awaiting Next Approval"), "#bfdbfe", "#eff6ff", "#1d4ed8") : "") +
             card(
                 r.failed,
                 m.failed || "Failed",
@@ -2186,7 +2192,7 @@ function hlvBulkActionResult(xhr) {
     if (!raw) return null;
     try {
         var r = JSON.parse(raw);
-        return { deleted: r.done || 0, failed: r.failed || 0 };
+        return { deleted: r.done || 0, failed: r.failed || 0, awaitingApproval: r.awaiting_approval || 0 };
     } catch (e) {
         return null;
     }
