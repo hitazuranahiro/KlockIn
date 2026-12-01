@@ -67,7 +67,11 @@
                 const audio = new Audio(
                     `${staticUrl}static/audio/notification-sound.wav`
                 );
-                audio.play();
+                audio.play().catch((error) => {
+                    if (error.name !== "NotAllowedError") {
+                        console.warn("Could not play notification sound.", error);
+                    }
+                });
             }
         }
 
