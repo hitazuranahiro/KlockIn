@@ -6,9 +6,12 @@ from django.conf import settings
 from django.contrib import messages
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
 from django.utils.translation import gettext as _
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
+from oauthlib.oauth2 import OAuth2Error
+from requests.exceptions import RequestException
 
 from base.backends import logger
 from klockin.decorators import (
@@ -21,85 +24,82 @@ from klockin_meet.methods import get_google_credentials
 from klockin_meet.models import *
 
 
-@login_required
-def google_authenticate(request):
-
-    cred = GoogleCloudCredential.objects.filter(
-        company_id=request.user.employee_get.get_company()
-    ).first()
-    if not cred:
-        messages.error(request, _("Google Cloud Credential not found."))
-        return redirect("gmeet-view")
-
-    redirect_uri = request.build_absolute_uri("/meet/auth-callback/")
-    flow = Flow.from_client_config(
+def _google_meet_flow(request, credential):
+    return Flow.from_client_config(
         {
             "web": {
-                "client_id": cred.client_id,
-                "client_secret": cred.client_secret,
+                "client_id": credential.client_id,
+                "client_secret": credential.client_secret,
                 "auth_uri": "https://accounts.google.com/o/oauth2/auth",
                 "token_uri": "https://accounts.google.com/o/oauth2/token",
-                "redirect_uris": cred.redirect_uri_list,
+                "redirect_uris": credential.redirect_uri_list,
             }
         },
         scopes=[
             "https://www.googleapis.com/auth/calendar",
             "https://www.googleapis.com/auth/meetings.space.created",
         ],
-        redirect_uri=redirect_uri,
+        redirect_uri=request.build_absolute_uri(reverse("auth-callback")),
     )
 
+
+@login_required
+def google_authenticate(request):
+    employee = getattr(request.user, "employee_get", None)
+    company = employee.get_company() if employee else None
+    credential = GoogleCloudCredential.objects.filter(company_id=company).first() if company else None
+    if credential is None:
+        messages.error(request, _("Google Cloud Credential not found."))
+        return redirect("gmeet-view")
+
+    flow = _google_meet_flow(request, credential)
     auth_url, state = flow.authorization_url(
         access_type="offline",
         prompt="consent",
         include_granted_scopes="true",
     )
-
     request.session["oauth_state"] = state
     request.session["oauth_code_verifier"] = flow.code_verifier
+    request.session["gmeet_oauth_credential_id"] = credential.pk
     return redirect(auth_url)
 
 
 @login_required
 def google_auth_callback(request):
-
     state = request.session.pop("oauth_state", None)
+    code_verifier = request.session.pop("oauth_code_verifier", None)
+    credential_id = request.session.pop("gmeet_oauth_credential_id", None)
     if not state or state != request.GET.get("state"):
         return HttpResponse("Invalid state", status=400)
 
-    cred = GoogleCloudCredential.objects.filter(
-        company_id=request.user.employee_get.get_company()
-    ).first()
+    error = request.GET.get("error")
+    if error == "access_denied":
+        messages.info(request, _("Google Meet connection was canceled."))
+        return redirect("gmeet-view")
+    if error or not request.GET.get("code"):
+        messages.error(request, _("Google Meet could not connect. Start the connection again."))
+        return redirect("gmeet-view")
 
-    redirect_uri = request.build_absolute_uri("/meet/auth-callback/")
-    flow = Flow.from_client_config(
-        {
-            "web": {
-                "client_id": cred.client_id,
-                "client_secret": cred.client_secret,
-                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                "token_uri": "https://accounts.google.com/o/oauth2/token",
-                "redirect_uris": cred.redirect_uri_list,
-            }
-        },
-        scopes=[
-            "https://www.googleapis.com/auth/calendar",
-            "https://www.googleapis.com/auth/meetings.space.created",
-        ],
-        redirect_uri=redirect_uri,
-    )
+    employee = getattr(request.user, "employee_get", None)
+    company = employee.get_company() if employee else None
+    credential = GoogleCloudCredential.objects.filter(pk=credential_id, company_id=company).first()
+    if credential is None or company is None:
+        messages.error(request, _("Google Meet setup changed. Start the connection again."))
+        return redirect("gmeet-view")
 
     if settings.DEBUG and not request.is_secure():
         os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
 
-    flow.code_verifier = request.session.pop("oauth_code_verifier", None)
+    try:
+        flow = _google_meet_flow(request, credential)
+        flow.code_verifier = code_verifier
+        flow.fetch_token(authorization_response=request.build_absolute_uri())
+    except (OAuth2Error, RequestException, ValueError):
+        messages.error(request, _("Google Meet could not connect. Start the connection again."))
+        return redirect("gmeet-view")
 
-    flow.fetch_token(authorization_response=request.build_absolute_uri())
-
-    credentials = flow.credentials
-    GoogleCredential.from_google_credentials(request.user.employee_get, credentials)
+    GoogleCredential.from_google_credentials(employee, flow.credentials)
     messages.success(request, _("Successfully authenticated with Google credentials."))
-
     return redirect("gmeet-view")
 
 
