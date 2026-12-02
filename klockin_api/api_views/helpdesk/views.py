@@ -2,6 +2,8 @@
 klockin_api/api_views/helpdesk/views.py
 """
 
+from collections.abc import Mapping
+
 from django.contrib.auth.models import AnonymousUser
 from django.db.models import Q
 from django.http import Http404
@@ -9,6 +11,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -448,50 +451,73 @@ class CommentGetUpdateDeleteAPIView(APIView):
 
 
 # Attachment Views
+def _attachment_parent(user, *, ticket_id=None, comment_id=None):
+    comment = None
+    if comment_id is not None:
+        comments = Comment.objects.select_related("ticket").filter(
+            ticket_id__in=Ticket.objects.values("pk")
+        )
+        comment = get_object_or_404(comments, pk=comment_id)
+        ticket = comment.ticket
+    elif ticket_id is not None:
+        ticket = get_object_or_404(Ticket, pk=ticket_id)
+    else:
+        raise ValidationError({"error": _("ticket_id or comment_id required")})
+    if not can_access_ticket(user, ticket):
+        raise PermissionDenied({"error": _("Permission denied")})
+    return ticket, comment
+
+
 class AttachmentGetCreateAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, ticket_id=None, comment_id=None):
-        if ticket_id:
-            attachments = Attachment.objects.filter(ticket_id=ticket_id)
-        elif comment_id:
-            attachments = Attachment.objects.filter(comment_id=comment_id)
+        ticket, comment = _attachment_parent(
+            request.user, ticket_id=ticket_id, comment_id=comment_id
+        )
+        if comment is not None:
+            attachments = Attachment.objects.filter(comment=comment).filter(
+                Q(ticket__isnull=True) | Q(ticket=ticket)
+            )
         else:
-            return Response(
-                {"error": _("ticket_id or comment_id required")}, status=400
+            attachments = Attachment.objects.filter(ticket=ticket).filter(
+                Q(comment__isnull=True) | Q(comment__ticket=ticket)
             )
         paginator = HorillaPageNumberPagination()
-        page = paginator.paginate_queryset(attachments, request)
+        page = paginator.paginate_queryset(attachments.order_by("pk"), request)
         serializer = AttachmentSerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 
-    def post(self, request):
-        serializer = AttachmentSerializer(data=request.data)
-        if serializer.is_valid():
-            comment = serializer.validated_data.get("comment")
-            ticket = serializer.validated_data.get("ticket") or (
-                comment.ticket if comment else None
-            )
-            if ticket is None:
-                return Response(
-                    {"error": _("ticket_id or comment_id required")}, status=400
-                )
-            if not can_access_ticket(request.user, ticket):
-                return Response({"error": _("Permission denied")}, status=403)
-            attachment = serializer.save()
-            return Response(
-                AttachmentSerializer(attachment).data, status=status.HTTP_201_CREATED
-            )
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    def post(self, request, ticket_id=None, comment_id=None):
+        ticket, comment = _attachment_parent(
+            request.user, ticket_id=ticket_id, comment_id=comment_id
+        )
+        data = request.data
+        if isinstance(data, Mapping):
+            data = data.copy()
+            for field in ("ticket", "ticket_id", "comment", "comment_id"):
+                data.pop(field, None)
+        serializer = AttachmentSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        attachment = serializer.save(ticket=ticket, comment=comment)
+        return Response(
+            AttachmentSerializer(attachment).data, status=status.HTTP_201_CREATED
+        )
 
 
 class AttachmentGetDeleteAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, pk):
-        attachment = object_check(Attachment, pk)
-        if attachment is None:
-            return Response({"error": _("Attachment not found")}, status=404)
+        attachments = Attachment.objects.select_related("comment")
+        attachment = get_object_or_404(attachments, pk=pk)
+        comment_ticket_id = (
+            attachment.comment.ticket_id if attachment.comment_id else None
+        )
+        ticket_id = attachment.ticket_id or comment_ticket_id
+        if ticket_id is None or (comment_ticket_id and comment_ticket_id != ticket_id):
+            raise Http404(_("Attachment not found"))
+        _attachment_parent(request.user, ticket_id=ticket_id)
         serializer = AttachmentSerializer(attachment)
         return Response(serializer.data, status=200)
 
