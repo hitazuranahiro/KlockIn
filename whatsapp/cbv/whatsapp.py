@@ -1,10 +1,13 @@
+import re
+
 from django.contrib import messages
 from django.http import HttpResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import gettext_lazy as _trans
+from django.views.decorators.http import require_http_methods
 
 from klockin.decorators import check_integration_enabled
 from klockin.decorators import login_required as func_login_required
@@ -18,7 +21,7 @@ from klockin_views.generic.cbv.views import (
 from whatsapp.filters import CredentialsViewFilter
 from whatsapp.forms import WhatsappForm
 from whatsapp.models import WhatsappCredientials
-from whatsapp.utils import send_text_message
+from whatsapp.utils import WhatsAppDeliveryError, send_text_message
 
 
 @method_decorator(login_required, name="dispatch")
@@ -183,19 +186,28 @@ def _delete_credentials(request):
 @func_login_required
 @permission_required("whatsapp.view_whatsappcredientials")
 @check_integration_enabled(app_name="whatsapp")
-def send_test_message(request):
-    """
-    Test message from Whatsapp credential settings view
-    """
-
-    message = "This is a test message"
+@require_http_methods(["GET", "POST"])
+def send_test_message(request, credential_id):
+    credential = get_object_or_404(WhatsappCredientials, pk=credential_id)
+    context = {"credential": credential}
     if request.method == "POST":
-        number = request.POST.get("number")
-        response = send_text_message(number, _(message))
-        if response:
-            messages.success(request, _("Message sent successfully"))
+        submitted_number = request.POST.get("number", "")
+        context["number"] = submitted_number
+        number = re.sub(r"[\s()-]", "", submitted_number).removeprefix("+")
+        if not re.fullmatch(r"[1-9][0-9]{6,14}", number):
+            context["error"] = _("Enter a phone number with its country code.")
         else:
-            messages.error(request, _("message not send"))
-        return HttpResponse("<script>window.location.reload()</script>")
+            try:
+                result = send_text_message(
+                    number, _("This is a test message"), credential_id=credential.pk
+                )
+            except (WhatsAppDeliveryError, WhatsappCredientials.DoesNotExist):
+                result = None
+            if result:
+                messages.success(request, _("WhatsApp accepted the test message."))
+                return HttpResponse("<script>window.location.reload()</script>")
+            context["error"] = _(
+                "WhatsApp could not confirm the test message. Check the selected credentials and number."
+            )
 
-    return render(request, "whatsapp/send_test_message_form.html")
+    return render(request, "whatsapp/send_test_message_form.html", context)

@@ -45,7 +45,7 @@ urlpatterns = [
         name="whatsapp-credential-delete",
     ),
     path(
-        "send-test-message/",
+        "send-test-message/<int:credential_id>/",
         whatsapp.send_test_message,
         name="send-test-message",
     ),

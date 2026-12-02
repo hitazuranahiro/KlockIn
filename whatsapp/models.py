@@ -95,8 +95,7 @@ class WhatsappCredientials(HorillaModel):
         return url
 
     def get_test_message_url(self):
-        url = reverse("send-test-message")
-        return url
+        return reverse("send-test-message", args=[self.pk])
 
     def get_webhook_token(self):
         placeholder = "•" * len(self.meta_webhook_token)

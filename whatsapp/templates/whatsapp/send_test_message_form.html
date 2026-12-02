@@ -1,5 +1,5 @@
 {% load i18n %}
-<form hx-encoding="multipart/form-data" hx-post="{% url 'send-test-message' %}" hx-target="#genericModalBody">
+<form hx-encoding="multipart/form-data" hx-post="{% url 'send-test-message' credential.pk %}" hx-target="#genericModalBody">
     <div class="oh-modal__dialog-header">
         <h2 class="oh-modal__dialog-title" id="createTitle">
             {% trans "Send Test Message" %}
@@ -15,13 +15,16 @@
     </div>
     <div class="oh-modal__dialog-body oh-modal__dialog-relative">
         {% csrf_token %}
+        {% if error %}<p class="oh-alert oh-alert--danger" role="alert" id="test-number-error">{{ error }}</p>{% endif %}
         <div class="row">
             <div class="col-12">
                 <div class="oh-input__group">
-                    <label class="oh-input__label" for="id_allowed_time">{% trans "Phone number" %}</label>
+                    <label class="oh-input__label" for="id_number">{% trans "Phone number" %}</label>
                     <input
-                        type="text"
+                        type="tel"
                         name="number"
+                        value="{{ number|default_if_none:'' }}"
+                        {% if error %}aria-describedby="test-number-error" aria-invalid="true"{% endif %}
                         placeholder="{% trans 'Phone number' %}"
                         class="oh-input w-100"
                         required

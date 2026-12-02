@@ -295,44 +295,37 @@ def send_document_message(number, link):
     return data
 
 
-def send_text_message(number, message, header=None):
-    """
-    Sends a text message to a specific WhatsApp number.
+class WhatsAppDeliveryError(RuntimeError):
+    """The provider could not confirm the message submission."""
 
-    Args:
-        number (str): The recipient's phone number.
-        message (str): The text message to be sent.
 
-    Returns:
-        bool: True if the message was sent successfully, False otherwise.
-    """
-    data = get_meta_details_from_number(number)
+def send_text_message(number, message, header=None, *, credential_id=None):
+    """Send a WhatsApp text using the selected credential when supplied."""
+    data = (
+        get_meta_details_from_id(credential_id)
+        if credential_id is not None
+        else get_meta_details_from_number(number)
+    )
     headers = {
-        "Authorization": f'Bearer {data.get("token","")}',
+        "Authorization": f'Bearer {data["token"]}',
         "Content-Type": "application/json",
     }
-    url = data.get("url", "")
-
-    full_message = f"*{header}*\n\n{message}" if header else message
-
     payload = {
         "messaging_product": "whatsapp",
         "recipient_type": "individual",
         "to": number,
         "type": "text",
-        "text": {
-            "body": full_message,
-        },
+        "text": {"body": f"*{header}*\n\n{message}" if header else str(message)},
     }
+    try:
+        response = requests.post(data["url"], headers=headers, json=payload, timeout=30)
+        result = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise WhatsAppDeliveryError("WhatsApp did not confirm delivery.") from exc
 
-    response = requests.post(url, headers=headers, json=payload, timeout=30)
-    data = response.json()
-
-    if "error" in data:
-        raise Exception(f"error: {data['error'].get('message')}")
-    if response.status_code not in (200, 201):
-        raise Exception(f"Request failed with status {response.status_code}: {data}")
-    return data
+    if response.status_code not in (200, 201) or not isinstance(result, dict) or "error" in result:
+        raise WhatsAppDeliveryError("WhatsApp did not accept the message.")
+    return result
 
 
 def send_template_message(number, template_name, ln_code="en_US"):
