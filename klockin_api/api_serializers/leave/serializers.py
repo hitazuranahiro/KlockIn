@@ -499,9 +499,15 @@ class LeaveRequestApproveSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(_("Nothing to approve."))
         employee_id = leave_request.employee_id
         leave_type_id = leave_request.leave_type_id
-        available_leave = AvailableLeave.objects.get(
-            leave_type_id=leave_type_id, employee_id=employee_id
+        available_leave = (
+            AvailableLeave.objects.select_for_update(of=("self",))
+            .filter(leave_type_id=leave_type_id, employee_id=employee_id)
+            .first()
         )
+        if available_leave is None:
+            raise serializers.ValidationError(
+                _("No available leave record found for this employee and leave type.")
+            )
         total_available_leave = (
             available_leave.available_days + available_leave.carryforward_days
         )

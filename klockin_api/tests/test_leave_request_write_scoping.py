@@ -166,6 +166,34 @@ class LeaveWriteScopingTests(TestCase):
             "a real subordinate's request should still go through",
         )
 
+    def test_bulk_approve_does_not_charge_rejected_or_cancel_requested_leave(self):
+        requested = self._request_for(self.victim)
+        rejected = self._request_for(self.victim)
+        cancel_requested = self._request_for(self.victim)
+        LeaveRequest.objects.filter(pk=rejected.pk).update(status="rejected")
+        LeaveRequest.objects.filter(pk=cancel_requested.pk).update(
+            status="cancel_requested", approved_available_days=2
+        )
+        balance = AvailableLeave.objects.get(
+            employee_id=self.victim, leave_type_id=self.leave_type
+        )
+        balance.available_days = 8
+        balance.save()
+        self._as(self.boss_user)
+
+        response = self.client.put(
+            BULK,
+            {"leave_request_id": [requested.pk, rejected.pk, cancel_requested.pk]},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self._status_of(requested), "approved")
+        self.assertEqual(self._status_of(rejected), "rejected")
+        self.assertEqual(self._status_of(cancel_requested), "cancel_requested")
+        balance.refresh_from_db()
+        self.assertEqual(balance.available_days, 6)
+
     # --- allow ------------------------------------------------------------
 
     def test_the_real_manager_can_approve(self):
@@ -176,6 +204,79 @@ class LeaveWriteScopingTests(TestCase):
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self._status_of(theirs), "approved")
+
+    def test_manager_without_assigned_leave_can_reject_pending_request(self):
+        theirs = self._request_for(self.victim)
+        balance = AvailableLeave.objects.get(
+            employee_id=self.victim, leave_type_id=self.leave_type
+        )
+        self._as(self.boss_user)
+
+        response = self.client.put(
+            REJECT.format(theirs.pk), {"reason": "Staffing"}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        theirs.refresh_from_db()
+        balance.refresh_from_db()
+        self.assertEqual(theirs.status, "rejected")
+        self.assertEqual(theirs.reject_reason, "Staffing")
+        self.assertEqual(balance.available_days, 10)
+
+    def test_rejecting_approved_leave_refunds_only_the_employee_once(self):
+        theirs = self._request_for(self.victim)
+        balance = AvailableLeave.objects.get(
+            employee_id=self.victim, leave_type_id=self.leave_type
+        )
+        balance.available_days = 0.5
+        balance.carryforward_days = 2.5
+        balance.save()
+        manager_balance = AvailableLeave.objects.create(
+            employee_id=self.boss,
+            leave_type_id=self.leave_type,
+            available_days=5,
+            carryforward_days=3,
+        )
+        self._as(self.boss_user)
+
+        response = self.client.put(APPROVE.format(theirs.pk), {}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        balance.refresh_from_db()
+        self.assertEqual((balance.available_days, balance.carryforward_days), (0, 1))
+
+        response = self.client.put(REJECT.format(theirs.pk), {}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        response = self.client.put(REJECT.format(theirs.pk), {}, format="json")
+        self.assertEqual(response.status_code, 400, response.data)
+
+        theirs.refresh_from_db()
+        balance.refresh_from_db()
+        manager_balance.refresh_from_db()
+        self.assertEqual(theirs.status, "rejected")
+        self.assertEqual(
+            (theirs.approved_available_days, theirs.approved_carryforward_days), (0, 0)
+        )
+        self.assertEqual((balance.available_days, balance.carryforward_days), (0.5, 2.5))
+        self.assertEqual(
+            (manager_balance.available_days, manager_balance.carryforward_days), (5, 3)
+        )
+
+    def test_rejecting_approved_leave_without_a_refund_balance_returns_validation(self):
+        theirs = self._request_for(self.victim)
+        self._as(self.boss_user)
+        response = self.client.put(APPROVE.format(theirs.pk), {}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        AvailableLeave.objects.filter(
+            employee_id=self.victim, leave_type_id=self.leave_type
+        ).delete()
+
+        response = self.client.put(REJECT.format(theirs.pk), {}, format="json")
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("No available leave record", str(response.data))
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.status, "approved")
+        self.assertEqual(theirs.approved_available_days, 2)
 
     def test_a_permission_holder_can_approve(self):
         theirs = self._request_for(self.victim)

@@ -2,6 +2,7 @@ import contextlib
 
 from django.contrib.auth.decorators import permission_required
 from django.contrib.auth.models import AnonymousUser
+from django.db import transaction
 from django.db.models import Count
 from django.http import Http404, QueryDict
 from django.utils.decorators import method_decorator
@@ -731,7 +732,7 @@ class LeaveRequestApproveAPIView(APIView):
 
     def get_leave_request(self, pk):
         try:
-            return LeaveRequest.objects.get(pk=pk)
+            return LeaveRequest.objects.select_for_update(of=("self",)).get(pk=pk)
         except LeaveRequest.DoesNotExist as e:
             raise serializers.ValidationError(e)
 
@@ -781,6 +782,7 @@ class LeaveRequestApproveAPIView(APIView):
         "leave.change_leaverequest",
         designated_approvers=_leave_condition_approvers,
     )
+    @transaction.atomic
     def put(self, request, pk):
         leave_request = self.get_leave_request(pk)
         if leave_request.status == "cancel_requested":
@@ -815,18 +817,27 @@ class LeaveRequestRejectAPIView(APIView):
 
     def get_leave_request(self, pk):
         try:
-            return LeaveRequest.objects.get(pk=pk)
+            return LeaveRequest.objects.select_for_update(of=("self",)).get(pk=pk)
         except LeaveRequest.DoesNotExist as e:
             raise serializers.ValidationError(e)
 
-    def leave_calculation(self, leave_request, employee_id):
-        leave_type_id = leave_request.leave_type_id
-        available_leave = AvailableLeave.objects.get(
-            leave_type_id=leave_type_id, employee_id=employee_id
-        )
-        available_leave.available_days += leave_request.approved_available_days
-        available_leave.carryforward_days += leave_request.approved_carryforward_days
-        available_leave.save()
+    def leave_calculation(self, leave_request):
+        if leave_request.approved_available_days or leave_request.approved_carryforward_days:
+            available_leave = (
+                AvailableLeave.objects.select_for_update(of=("self",))
+                .filter(
+                    leave_type_id=leave_request.leave_type_id,
+                    employee_id=leave_request.employee_id,
+                )
+                .first()
+            )
+            if available_leave is None:
+                raise serializers.ValidationError(
+                    _("No available leave record found for this employee and leave type.")
+                )
+            available_leave.available_days += leave_request.approved_available_days
+            available_leave.carryforward_days += leave_request.approved_carryforward_days
+            available_leave.save()
         leave_request.approved_available_days = 0
         leave_request.approved_carryforward_days = 0
         leave_request.status = "rejected"
@@ -837,9 +848,9 @@ class LeaveRequestRejectAPIView(APIView):
         "leave.change_leaverequest",
         designated_approvers=_leave_condition_approvers,
     )
+    @transaction.atomic
     def put(self, request, pk):
         leave_request = self.get_leave_request(pk)
-        employee_id = request.user.employee_get
         if leave_request.status == "cancel_requested":
             raise serializers.ValidationError(
                 _("Decide on the pending cancellation request instead.")
@@ -850,7 +861,7 @@ class LeaveRequestRejectAPIView(APIView):
                 # The field the web reject form fills; saved by
                 # leave_calculation below.
                 leave_request.reject_reason = reason
-            self.leave_calculation(leave_request, employee_id)
+            self.leave_calculation(leave_request)
             with contextlib.suppress(Exception):
                 notify.send(
                     request.user.employee_get,
@@ -1017,16 +1028,20 @@ class LeaveAllocationRequestRejectAPIView(APIView):
 class LeaveRequestBulkApproveDeleteAPIview(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get_leave_requests(self, request):
+    def get_leave_requests(self, request, *, approving=False):
         try:
             leave_request_ids = request.data.getlist("leave_request_id")
         except Exception as e:
             raise serializers.ValidationError(
                 {"leave_request_id": [_("This field is required")]}
             )
-        leave_requests = LeaveRequest.objects.filter(id__in=leave_request_ids).exclude(
-            status__in=["reject", "cancelled", "approved"]
-        )
+        leave_requests = LeaveRequest.objects.filter(id__in=leave_request_ids)
+        if approving:
+            leave_requests = leave_requests.filter(status="requested")
+        else:
+            leave_requests = leave_requests.exclude(
+                status__in=["reject", "cancelled", "approved"]
+            )
         if leave_requests:
             return leave_requests
         raise serializers.ValidationError(_("Nothing to approve"))
@@ -1078,21 +1093,30 @@ class LeaveRequestBulkApproveDeleteAPIview(APIView):
     @manager_permission_required("leave.change_leaverequest")
     def put(self, request):
         leave_requests = self.scoped_to_caller(
-            request, self.get_leave_requests(request), approving=True
+            request, self.get_leave_requests(request, approving=True), approving=True
         )
-        for leave_request in leave_requests:
-            employee_id = leave_request.employee_id
-            leave_type_id = leave_request.leave_type_id
-            available_leave = AvailableLeave.objects.get(
-                leave_type_id=leave_type_id, employee_id=employee_id
-            )
-            total_available_leave = (
-                available_leave.available_days + available_leave.carryforward_days
-            )
-            if total_available_leave >= leave_request.requested_days:
-                self.leave_approve_calculation(leave_request, available_leave)
-                leave_request.status = "approved"
-                leave_request.save()
+        for request_id in leave_requests.order_by("pk").values_list("pk", flat=True):
+            with transaction.atomic():
+                leave_request = (
+                    leave_requests.select_for_update(of=("self",))
+                    .filter(pk=request_id)
+                    .first()
+                )
+                if leave_request is None:
+                    continue
+                available_leave = AvailableLeave.objects.select_for_update(
+                    of=("self",)
+                ).get(
+                    leave_type_id=leave_request.leave_type_id,
+                    employee_id=leave_request.employee_id,
+                )
+                total_available_leave = (
+                    available_leave.available_days + available_leave.carryforward_days
+                )
+                if total_available_leave >= leave_request.requested_days:
+                    self.leave_approve_calculation(leave_request, available_leave)
+                    leave_request.status = "approved"
+                    leave_request.save()
         return Response(status=200)
 
     @manager_permission_required("leave.delete_leaverequest")
