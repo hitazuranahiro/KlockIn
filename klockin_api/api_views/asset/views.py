@@ -1,5 +1,6 @@
 from datetime import date
 
+from django.db import transaction
 from django.http import QueryDict
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
@@ -10,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from asset.filters import AssetFilter
+from asset.inventory import finalize_asset_return, next_available_item
 from asset.models import *
 from base.methods import filtersubordinates
 from klockin_api.api_methods.base.methods import reject_reason_from
@@ -286,17 +288,22 @@ def _manages_requester(employee, asset_request):
         return False
 
 
+def _locked_asset_request(pk):
+    scoped_request = AssetRequest.objects.filter(pk=pk)
+    try:
+        return AssetRequest.objects.entire().select_for_update().get(
+            pk__in=scoped_request.values("pk")
+        )
+    except AssetRequest.DoesNotExist as e:
+        raise serializers.ValidationError(e) from e
+
+
 class AssetRejectAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get_asset_request(self, pk):
-        try:
-            return AssetRequest.objects.get(pk=pk)
-        except AssetRequest.DoesNotExist as e:
-            raise serializers.ValidationError(e)
-
+    @transaction.atomic
     def put(self, request, pk):
-        asset_request = self.get_asset_request(pk)
+        asset_request = _locked_asset_request(pk)
         employee = request.user.employee_get
 
         # A reporting manager may now reject their own report's asset
@@ -330,45 +337,62 @@ class AssetRejectAPIView(APIView):
 class AssetApproveAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get_asset_request(self, pk):
-        try:
-            return AssetRequest.objects.get(pk=pk)
-        except AssetRequest.DoesNotExist as e:
-            raise serializers.ValidationError(e)
-
     @method_decorator(permission_required("asset.add_assetassignment"))
+    @transaction.atomic
     def put(self, request, pk):
-        asset_request = self.get_asset_request(pk)
-        if asset_request.asset_request_status == "Requested":
-            data = request.data
-            if isinstance(data, QueryDict):
-                data = data.dict()
-            data["assigned_to_employee_id"] = asset_request.requested_employee_id.id
-            data["assigned_by_employee_id"] = request.user.employee_get.id
-            serializer = AssetApproveSerializer(
-                data=data, context={"asset_request": asset_request}
+        asset_request = _locked_asset_request(pk)
+        if asset_request.asset_request_status != "Requested":
+            raise serializers.ValidationError({"error": _("Access Denied..")})
+
+        data = request.data
+        if isinstance(data, QueryDict):
+            data = data.dict()
+        data["assigned_to_employee_id"] = asset_request.requested_employee_id_id
+        data["assigned_by_employee_id"] = request.user.employee_get.id
+        serializer = AssetApproveSerializer(
+            data=data, context={"asset_request": asset_request}
+        )
+        serializer.is_valid(raise_exception=True)
+
+        selected_asset = serializer.validated_data["asset_id"]
+        try:
+            asset = Asset.objects.entire().select_for_update().get(pk=selected_asset.pk)
+        except Asset.DoesNotExist as e:
+            raise serializers.ValidationError({"asset_id": _("Invalid asset.")}) from e
+        if asset.asset_category_id_id != asset_request.asset_category_id_id:
+            raise serializers.ValidationError({"asset_id": _("Invalid asset.")})
+        item = (
+            None
+            if asset.is_expired or asset.quantity < 1
+            else next_available_item(asset)
+        )
+        if item is None:
+            return Response(
+                {"error": _("No units of this asset are available to assign.")},
+                status=status.HTTP_409_CONFLICT,
             )
-            if serializer.is_valid():
-                serializer.save()
-                asset_id = Asset.objects.get(id=data["asset_id"])
-                asset_id.asset_status = "In use"
-                asset_id.save()
-                asset_request.asset_request_status = "Approved"
-                asset_request.save()
-                return Response(status=200)
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        raise serializers.ValidationError({"error": _("Access Denied..")})
+
+        serializer.save(asset_id=asset, asset_item_id=item)
+        item.status = "In use"
+        item.save()
+        asset_request.asset_request_status = "Approved"
+        asset_request.save()
+        return Response(status=200)
 
 
 class AssetReturnAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get_asset_assignment(self, pk):
+        scoped_assignment = AssetAssignment.objects.filter(pk=pk)
         try:
-            return AssetAssignment.objects.get(pk=pk)
+            return AssetAssignment.objects.entire().select_for_update().get(
+                pk__in=scoped_assignment.values("pk")
+            )
         except AssetAssignment.DoesNotExist as e:
-            raise serializers.ValidationError(e)
+            raise serializers.ValidationError(e) from e
 
+    @transaction.atomic
     def put(self, request, pk):
         asset_assignment = self.get_asset_assignment(pk)
         if request.user.has_perm("asset.change_assetassignment"):
@@ -376,19 +400,19 @@ class AssetReturnAPIView(APIView):
                 instance=asset_assignment, data=request.data
             )
             if serializer.is_valid():
+                finalize_asset_return(
+                    asset_assignment,
+                    disposition=serializer.validated_data["return_status"],
+                    returned_on=date.today(),
+                    condition=serializer.validated_data.get(
+                        "return_condition", asset_assignment.return_condition
+                    ),
+                )
                 images = [
                     ReturnImages.objects.create(image=image)
-                    for image in request.data.getlist("image")
+                    for image in request.FILES.getlist("image")
                 ]
-                asset_return = serializer.save()
-                asset_return.return_images.set(images)
-                if asset_return.return_status == "Healthy":
-                    Asset.objects.filter(id=pk).update(asset_status="Available")
-                else:
-                    Asset.objects.filter(id=pk).update(asset_status="Not-Available")
-                AssetAssignment.objects.filter(id=asset_return.id).update(
-                    return_date=date.today()
-                )
+                asset_assignment.return_images.set(images)
                 return Response(status=200)
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         else:

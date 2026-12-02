@@ -51,6 +51,7 @@ from asset.forms import (
     AssetRequestForm,
     AssetReturnForm,
 )
+from asset.inventory import finalize_asset_return
 from asset.models import (
     Asset,
     AssetAssignment,
@@ -1003,47 +1004,17 @@ def asset_allocate_return(request, assignment_id):
     if request.method == "POST":
         asset_return_form = AssetReturnForm(request.POST, request.FILES)
         if asset_return_form.is_valid():
-            asset = Asset.objects.entire().select_for_update().get(
-                pk=asset_allocation.asset_id_id
+            finalize_asset_return(
+                asset_allocation,
+                disposition=asset_return_form.cleaned_data["return_status"],
+                returned_on=asset_return_form.cleaned_data["return_date"],
+                condition=asset_return_form.cleaned_data["return_condition"],
             )
-            item = asset_allocation.asset_item_id
-            if not item:
-                # Older allocations can lack an item. Use a unit that isn't
-                # linked to another active assignment, preferring one in use.
-                active_items = AssetAssignment.objects.filter(
-                    asset_id=asset, return_date__isnull=True, asset_item_id__isnull=False
-                ).values("asset_item_id")
-                unassigned_items = asset.asset_items.exclude(pk__in=active_items)
-                item = unassigned_items.filter(status="In use").first()
-                if not item:
-                    item = unassigned_items.filter(status="Available").first()
-
-            disposition = asset_return_form.cleaned_data["return_status"]
-            asset_allocation.return_date = asset_return_form.cleaned_data["return_date"]
-            asset_allocation.return_status = disposition
-            asset_allocation.return_condition = asset_return_form.cleaned_data[
-                "return_condition"
-            ]
-            asset_allocation.return_request = False
-            asset_allocation.asset_item_id = item
-            asset_allocation.save()
-
-            if item:
-                item.status = {
-                    "Healthy": "Available",
-                    "Minor damage": "Damaged",
-                    "Major damage": "Damaged",
-                    "Lost": "Lost",
-                }[disposition]
-                item.save()
             photos = [
                 ReturnImages.objects.create(image=photo)
                 for photo in request.FILES.getlist("return_images")
             ]
             asset_allocation.return_images.add(*photos)
-            AssetServiceRequest.objects.filter(
-                assignment_id=asset_allocation, status__in=["Requested", "In Progress"]
-            ).update(status="Returned")
             messages.success(request, _("Asset returned successfully."))
             return HorillaRedirect(request)
 
