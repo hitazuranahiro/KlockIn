@@ -2537,15 +2537,22 @@ class LinkedInAccount(HorillaModel):
         url = "https://api.linkedin.com/v2/userinfo"
         headers = {"Authorization": f"Bearer {self.api_token}"}
 
-        response = requests.get(url, headers=headers, timeout=30)
+        try:
+            response = requests.get(url, headers=headers, timeout=30)
+        except requests.RequestException as exc:
+            raise ValidationError(_("LinkedIn did not respond. Try again later.")) from exc
+        if response.status_code != 200:
+            raise ValidationError(_("LinkedIn rejected the account token."))
 
-        if response.status_code == 200:
+        try:
             data = response.json()
-            if not data["email"] == self.email:
-                raise ValidationError({"email": _("Email mismatched.")})
-            self.sub_id = response.json()["sub"]
-        else:
-            raise ValidationError(_("Check the credentials"))
+        except ValueError as exc:
+            raise ValidationError(_("LinkedIn did not provide account details.")) from exc
+        if not isinstance(data, dict) or not data.get("sub") or not data.get("email"):
+            raise ValidationError(_("LinkedIn did not provide account details."))
+        if data["email"] != self.email:
+            raise ValidationError({"email": _("Email mismatched.")})
+        self.sub_id = data["sub"]
 
     def action_template(self):
         """

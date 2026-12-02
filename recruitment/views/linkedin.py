@@ -59,6 +59,7 @@ def delete_linkedin_account(request, pk, return_redirect=True):
 
 
 @login_required
+@permission_required("recruitment.view_linkedinaccount")
 def validate_linkedin_token(request, pk):
     linkedin_account = LinkedInAccount.find(pk)
     if not linkedin_account:
@@ -69,11 +70,15 @@ def validate_linkedin_token(request, pk):
     access_token = linkedin_account.api_token
     url = "https://api.linkedin.com/v2/userinfo"
     headers = {"Authorization": f"Bearer {access_token}"}
-    response = requests.get(url, headers=headers, timeout=30)
-    if response.status_code == 200:
-        messages.success(request, _("LinkedIn connection success."))
+    try:
+        response = requests.get(url, headers=headers, timeout=30)
+    except requests.RequestException:
+        messages.error(request, _("LinkedIn did not respond. Try again later."))
     else:
-        messages.success(request, _("LinkedIn connection failed."))
+        if response.status_code == 200:
+            messages.success(request, _("LinkedIn connection verified."))
+        else:
+            messages.error(request, _("LinkedIn rejected the connection. Check the account token."))
     return HttpResponse("<script>$('#reloadMessagesButton').click();</script>")
 
 
@@ -87,8 +92,18 @@ def html_to_text(html):
 
 
 def post_recruitment_in_linkedin(
-    request, recruitment, linkedin_acc, feed_type="feed", group_id=None
+    request, recruitment, linkedin_acc, feed_type="feed", group_id=None, *, previous_account=None
 ):
+    if recruitment.linkedin_post_id and not delete_post(recruitment, account=previous_account):
+        if previous_account is not None:
+            recruitment.linkedin_account_id = previous_account
+            recruitment.save(update_fields=["linkedin_account_id"])
+        messages.warning(
+            request,
+            _("LinkedIn could not confirm removal of the previous post. Check LinkedIn before publishing again."),
+        )
+        return False
+
     site_url = request.build_absolute_uri("/")[:-1]  # Gets the base URL
     recruitment_url = (
         f"{site_url}/recruitment/application-form?recruitmentId={recruitment.id}"
@@ -128,32 +143,62 @@ def post_recruitment_in_linkedin(
         "Authorization": f"Bearer {linkedin_acc.api_token}",
         "Content-Type": "application/json",
     }
-    response = requests.post(url, headers=headers, data=payload, timeout=30)
-    if response.status_code == 201:
-        response_data = response.json()
-        recruitment.linkedin_post_id = response_data.get("id")  # Store post ID
-        recruitment.save()
+    try:
+        response = requests.post(url, headers=headers, data=payload, timeout=30)
+    except requests.RequestException:
+        messages.warning(
+            request,
+            _("LinkedIn did not confirm publishing. Check LinkedIn before trying again."),
+        )
     else:
-        recruitment.publish_in_linkedin = False
-        recruitment.save()
+        if response.status_code == 201:
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            post_id = data.get("id") if isinstance(data, dict) else None
+            if post_id:
+                recruitment.linkedin_post_id = post_id
+                recruitment.save(update_fields=["linkedin_post_id"])
+                messages.success(request, _("Recruitment published to LinkedIn."))
+                return True
+            messages.warning(
+                request,
+                _("LinkedIn did not return a post ID. Check LinkedIn before trying again."),
+            )
+        else:
+            messages.warning(
+                request,
+                _("LinkedIn rejected publishing. Check the selected account and try again."),
+            )
+
+    recruitment.publish_in_linkedin = False
+    recruitment.save(update_fields=["publish_in_linkedin", "linkedin_account_id", "linkedin_post_id"])
+    return False
 
 
-def delete_post(recruitment):
+def delete_post(recruitment, *, account=None):
     """Delete recruitment post from LinkedIn"""
     linkedin_post_id = recruitment.linkedin_post_id
     if not linkedin_post_id:
-        return True  # 787
+        return True
+    account = account or recruitment.linkedin_account_id
+    if account is None:
+        return False
 
     url = f"https://api.linkedin.com/v2/ugcPosts/{linkedin_post_id}"
     headers = {
-        "Authorization": f"Bearer {recruitment.linkedin_account_id.api_token}",
+        "Authorization": f"Bearer {account.api_token}",
         "Content-Type": "application/json",
     }
 
-    response = requests.delete(url, headers=headers, timeout=30)
+    try:
+        response = requests.delete(url, headers=headers, timeout=30)
+    except requests.RequestException:
+        return False
     if response.status_code == 204:
         recruitment.linkedin_post_id = None
-        recruitment.save()
+        recruitment.save(update_fields=["linkedin_post_id"])
         return True
 
     return False

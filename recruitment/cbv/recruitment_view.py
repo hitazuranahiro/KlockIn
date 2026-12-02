@@ -27,8 +27,8 @@ from klockin_views.generic.cbv.views import (
 )
 from recruitment.filters import RecruitmentFilter
 from recruitment.forms import AddCandidateForm, RecruitmentCreationForm, SkillsForm
-from recruitment.models import Candidate, Recruitment, Skill, Stage
-from recruitment.views.linkedin import delete_post, post_recruitment_in_linkedin
+from recruitment.models import Candidate, LinkedInAccount, Recruitment, Skill, Stage
+from recruitment.views.linkedin import post_recruitment_in_linkedin
 
 # Pipeline offered by default in step 2 of "Add Recruitment": one stage per
 # stage type, in the order a candidate moves through them.
@@ -726,9 +726,14 @@ class RecruitmentForm(HorillaFormView):
             if recruitment_managers:
                 recruitment.recruitment_managers.set(recruitment_managers)
             if recruitment.publish_in_linkedin and recruitment.linkedin_account_id:
-                delete_post(recruitment)
+                previous_account = LinkedInAccount.objects.filter(
+                    pk=form.initial.get("linkedin_account_id")
+                ).first()
                 post_recruitment_in_linkedin(
-                    self.request, recruitment, recruitment.linkedin_account_id
+                    self.request,
+                    recruitment,
+                    recruitment.linkedin_account_id,
+                    previous_account=previous_account,
                 )
             message = _("Recruitment Updated Successfully")
         else:

@@ -138,7 +138,7 @@ from recruitment.models import (
     StageFiles,
     StageNote,
 )
-from recruitment.views.linkedin import delete_post, post_recruitment_in_linkedin
+from recruitment.views.linkedin import post_recruitment_in_linkedin
 from recruitment.views.paginator_qry import paginator_qry
 
 
@@ -410,6 +410,7 @@ def recruitment_update(request, rec_id):
         request.GET.get("dynamic") if request.GET.get("dynamic") != "None" else None
     )
     if request.method == "POST":
+        previous_linkedin_account = recruitment_obj.linkedin_account_id
         form = RecruitmentCreationForm(request.POST, instance=recruitment_obj)
         if form.is_valid():
             recruitment_obj = form.save()
@@ -419,9 +420,11 @@ def recruitment_update(request, rec_id):
                     recruitment_obj.publish_in_linkedin
                     and recruitment_obj.linkedin_account_id
                 ):
-                    delete_post(recruitment_obj)
                     post_recruitment_in_linkedin(
-                        request, recruitment_obj, recruitment_obj.linkedin_account_id
+                        request,
+                        recruitment_obj,
+                        recruitment_obj.linkedin_account_id,
+                        previous_account=previous_linkedin_account,
                     )
             messages.success(request, _("Recruitment Updated."))
             response = render(
