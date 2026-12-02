@@ -4472,7 +4472,15 @@ class Reimbursement(HorillaModel):
         )
 
         if request and not request.user.has_perm("payroll.change_reimbursement"):
-            self.employee_id = request.user.employee_get
+            if self._state.adding:
+                self.employee_id = request.user.employee_get
+            else:
+                # A reporting manager can decide on a report's claim without
+                # permission to change the claimant.
+                self.employee_id_id = (
+                    type(self)._base_manager.values_list("employee_id_id", flat=True)
+                    .get(pk=self.pk)
+                )
         if self.type == "reimbursement" and self.attachment is None:
             raise ValidationError({"attachment": "This field is required"})
         if self.type == "leave_encashment" and self.leave_type_id is None:

@@ -2,6 +2,7 @@ import gettext
 
 from django.contrib.auth.decorators import permission_required
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.shortcuts import get_object_or_404, render
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
@@ -349,8 +350,9 @@ class ReimbusementApproveRejectView(APIView):
     # leave and attendance already work -- never their own claim, and never a
     # claim belonging to someone outside their reporting chain.
     @approver_permission_required(Reimbursement, "payroll.change_reimbursement")
+    @transaction.atomic
     def post(self, request, pk):
-        reimbursement = Reimbursement.objects.filter(id=pk).first()
+        reimbursement = Reimbursement.objects.select_for_update(of=("self",)).filter(id=pk).first()
         if reimbursement is None:
             return Response({"error": "Not found"}, status=404)
 

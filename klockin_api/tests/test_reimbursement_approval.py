@@ -23,7 +23,9 @@ from datetime import date
 from django.contrib.auth.models import Permission
 from django.test import TestCase
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
 
+from employee.models import EmployeeWorkInformation
 from klockin.testkit import make_company, make_employee, make_user
 from payroll.models.models import Reimbursement
 
@@ -86,6 +88,43 @@ class ReimbursementApprovalIntegrityTests(TestCase):
         claim.refresh_from_db()
         self.assertEqual(claim.status, "approved")
         self.assertEqual(float(claim.amount), 100.0)
+
+    def test_reporting_manager_decisions_preserve_the_claim_and_payout_owner(self):
+        EmployeeWorkInformation.objects.filter(employee_id=self.claimant).update(
+            reporting_manager_id=self.approver,
+        )
+        claims = {status: self._claim() for status in ("approved", "rejected")}
+        self.approver_user.user_permissions.clear()
+        manager = type(self.approver_user).objects.get(pk=self.approver_user.pk)
+        self.assertFalse(manager.has_perm("payroll.change_reimbursement"))
+        admin_api = APIClient()
+        admin_api.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(manager).access_token}")
+        claimant = self.claimant.employee_user_id
+        claimant.is_new_employee = False
+        claimant.save(update_fields=["is_new_employee"])
+        claimant_api = APIClient()
+        claimant_api.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(claimant).access_token}",
+        )
+
+        for status, claim in claims.items():
+            with self.subTest(status=status):
+                response = admin_api.post(
+                    f"/api/v1/payroll/reimbusement-approve-reject/{claim.pk}",
+                    {"status": status}, format="json",
+                )
+                self.assertEqual(response.status_code, 200, response.data)
+                claim.refresh_from_db()
+                self.assertEqual(claim.employee_id, self.claimant)
+                self.assertEqual(claim.status, status)
+                readback = claimant_api.get(f"/api/v1/payroll/reimbusement/{claim.pk}")
+                self.assertEqual(readback.status_code, 200)
+                self.assertEqual(readback.data["status"], status)
+                if status == "approved":
+                    self.assertEqual(claim.approved_by, self.approver)
+                    self.assertEqual(list(claim.allowance_id.specific_employees.all()), [self.claimant])
+                else:
+                    self.assertIsNone(claim.allowance_id)
 
     def test_encashment_amount_is_still_settable(self):
         """The legitimate exception -- an encashment payout is computed at
