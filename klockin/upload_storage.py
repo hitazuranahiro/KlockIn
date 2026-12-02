@@ -1,6 +1,7 @@
 """Private regular uploads served through the application media route."""
 
 from contextlib import ExitStack, closing
+from pathlib import PurePosixPath
 from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from urllib.parse import urljoin, urlsplit
@@ -12,6 +13,9 @@ from django.core.exceptions import ImproperlyConfigured, SuspiciousFileOperation
 from django.core.files import File
 from django.utils.encoding import filepath_to_uri
 from storages.backends.s3 import S3Storage
+
+
+UPLOAD_NAME_ATTEMPTS = 5
 
 
 def _validate_name(name):
@@ -130,21 +134,46 @@ class PrivateUploadStorage(S3Storage):
     def write_if_absent(self, name, source, size):
         key = self._normalize_name(name)
         parameters = self._get_write_parameters(key)
-        try:
-            self.connection.meta.client.put_object(
-                Bucket=self.bucket_name,
-                Key=key,
-                Body=source,
-                ContentLength=size,
-                IfNoneMatch="*",
-                **parameters,
-            )
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in ("PreconditionFailed", "412"):
-                raise FileExistsError("An upload already exists under this name.") from exc
-            raise OSError("Upload could not be saved to object storage.") from exc
-        except BotoCoreError as exc:
-            raise OSError("Upload could not be saved to object storage.") from exc
+        offset = source.tell()
+        for attempt in range(2):
+            try:
+                self.connection.meta.client.put_object(
+                    Bucket=self.bucket_name,
+                    Key=key,
+                    Body=source,
+                    ContentLength=size,
+                    IfNoneMatch="*",
+                    **parameters,
+                )
+                return
+            except ClientError as exc:
+                code = exc.response.get("Error", {}).get("Code")
+                if code in ("PreconditionFailed", "412"):
+                    raise FileExistsError("An upload already exists under this name.") from exc
+                if attempt == 0 and code in ("ConditionalRequestConflict", "409"):
+                    source.seek(offset)
+                    continue
+                raise OSError("Upload could not be saved to object storage.") from exc
+            except BotoCoreError as exc:
+                raise OSError("Upload could not be saved to object storage.") from exc
+
+    def save(self, name, content, max_length=None):
+        requested_name = content.name if name is None else name
+        candidate = requested_name
+        for attempt in range(UPLOAD_NAME_ATTEMPTS):
+            try:
+                return super().save(candidate, content, max_length=max_length)
+            except FileExistsError:
+                if attempt == UPLOAD_NAME_ATTEMPTS - 1:
+                    raise
+                # Availability can change between the HEAD and conditional PUT.
+                # Always try a different name, even if the next HEAD is stale.
+                path = PurePosixPath(str(requested_name).replace("\\", "/"))
+                extension = "".join(path.suffixes)
+                alternative = self.get_alternative_name(
+                    path.name.removesuffix(extension), extension
+                )
+                candidate = str(path.with_name(alternative))
 
     def _save(self, name, content):
         content.seek(0)
